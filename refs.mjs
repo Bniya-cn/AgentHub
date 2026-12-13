@@ -1,7 +1,8 @@
 import {join,resolve,relative,sep,isAbsolute,parse} from 'node:path'
 import {homedir} from 'node:os'
 import {readFileSync,statSync,lstatSync,realpathSync,readdirSync} from 'node:fs'
-import {createHash} from 'node:crypto'
+import {writeFileSync,renameSync,rmSync,chmodSync} from 'node:fs'
+import {randomUUID,createHash} from 'node:crypto'
 const skillsHome=join(homedir(),'.codex','skills')
 const allowed=/\.(?:[cm]?[jt]sx?|vue|svelte|html?|css|less|s[ac]ss|mdx?|txt|py|json[c5]?|ya?ml|toml|csv|rs|go|java|kt|swift|dart|rb|sh|sql|xml|php|c|cpp|h|lua|graphql)$/i
 const blocked=/^(?:\.|node_modules$|dist$|build$|coverage$|vendor$|target$|out$|__pycache__$)|(?:^|[._-])(?:credentials?|secrets?|tokens?|api[-_]?keys?|private[-_]?key)(?:[._-]|$)/i
@@ -10,13 +11,19 @@ function safePath(path){
  return typeof path==='string' && path.length<=500 && !path.includes(':') && !/[\x00-\x1f\\]/.test(path)
    && path.split('/').every(x=>x&&!blocked.test(x)) && allowed.test(path)
 }
-function folder(root,id){
+const protectedDoc=/(^|\/)(AGENTS|CLAUDE|GEMINI|PROJECT-HANDOFF)\.md$/i
+function isGitMarker(dir){
+ const git=lstatSync(join(dir,'.git'),{throwIfNoEntry:false})
+ return Boolean(git&&(git.isDirectory()||git.isFile()))
+}
+export function folder(root,id){
  const path=join(root,'workspaces.json')
  if(!statSync(path,{throwIfNoEntry:false}))return
- const dir=JSON.parse(readFileSync(path,'utf8'))[id]
+ let dir
+ try{dir=JSON.parse(readFileSync(path,'utf8'))[id]}catch{return}
  if(typeof dir==='string'&&isAbsolute(dir)&&statSync(dir,{throwIfNoEntry:false})?.isDirectory()){
    const resolved=realpathSync(dir)
-   if(resolved!==parse(resolved).root&&resolved!==realpathSync(homedir()))return resolved
+   if(resolved!==parse(resolved).root&&resolved!==realpathSync(homedir())&&resolved!==realpathSync(root))return resolved
  }
 }
 function validSkill(name){
@@ -27,7 +34,9 @@ export function catalog(project,{root,skills=skillsHome}){
  let scanned=0
  function walk(path,depth){
    if(depth>12)return
-   for(const entry of readdirSync(path,{withFileTypes:true})){
+   let entries
+   try{entries=readdirSync(path,{withFileTypes:true})}catch{return}
+   for(const entry of entries){
      if(++scanned>12000)return
      if(blocked.test(entry.name)||entry.isSymbolicLink())continue
      const full=join(path,entry.name)
@@ -53,8 +62,13 @@ export function readRef(project,kind,name,{root,skills=skillsHome}){
  const dir=skill?realpathSync(skills):folder(root,project.id)
  if(!dir)throw Error('项目没有关联此目录。')
  const path=resolve(dir,name,...(skill?['SKILL.md']:[]))
- if(!path.startsWith(dir+sep)||realpathSync(path)!==path)throw Error('不支持链接或项目外文件。')
- const stat=lstatSync(path)
+ if(!path.startsWith(dir+sep))throw Error('不支持链接或项目外文件。')
+ let real,stat
+ try{real=realpathSync(path);stat=lstatSync(path)}catch(e){
+   if(e?.code==='ENOENT'||e?.code==='ENOTDIR')throw Error('找不到该文件，可能已被移动或删除。')
+   throw e
+ }
+ if(real!==path||stat.isSymbolicLink())throw Error('不支持链接或项目外文件。')
  if(!stat.isFile()||stat.size>65536)throw Error('仅支持 64 KiB 以内的文本。')
  return checked(kind,name,new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(path)))
 }
@@ -70,4 +84,47 @@ export function freezeRefs(p,refs,root){
    if(size>98304)throw Error('本轮引用合计超过 96 KiB，请减少引用。')
    return item
  })
+}
+
+function replaceFile(path,body,mode=0o600){
+ const temp=path+'.agenthub-'+randomUUID()
+ try{
+   writeFileSync(temp,body,{flag:'wx',mode:0o600})
+   chmodSync(temp,mode)
+   renameSync(temp,path)
+ }finally{rmSync(temp,{force:true})}
+}
+export function linkFolder(root,id,dir){
+ if(typeof dir!=='string')throw Error('请输入本机 Git 工程的绝对路径。')
+ dir=dir.trim()
+ const path=join(root,'workspaces.json')
+ const links=statSync(path,{throwIfNoEntry:false})?JSON.parse(readFileSync(path,'utf8')):{}
+ if(dir==='')delete links[id]
+ else{
+   if(!isAbsolute(dir))throw Error('请输入本机 Git 工程的绝对路径。')
+   const st=statSync(dir,{throwIfNoEntry:false})
+   if(!st?.isDirectory())throw Error('找不到该目录，请检查绝对路径。')
+   const full=realpathSync(dir)
+   if(full===parse(full).root||full===realpathSync(homedir())||full===realpathSync(root)||!isGitMarker(full))throw Error('请选择包含 .git 的工程根目录。')
+   links[id]=full
+ }
+ replaceFile(path,JSON.stringify(links))
+}
+export function engineeringFile(root,p,dir,ref,expected=ref?.body,replacement){
+ if(!dir||dir!==folder(root,p.id)||!isGitMarker(dir))throw Error('关联工程已变化，请重新选择。')
+ if(!ref||ref.kind!=='file'||!safePath(ref.name)||protectedDoc.test(ref.name))throw Error('请选择工程中的普通源文件。')
+ const path=resolve(dir,ref.name)
+ if(!path.startsWith(dir+sep))throw Error('不支持链接或项目外文件。')
+ let real,stat
+ try{real=realpathSync(path);stat=lstatSync(path)}catch(e){
+   if(e?.code==='ENOENT'||e?.code==='ENOTDIR')throw Error('文件内容或链接已变化，请重新选择最新文件。')
+   throw e
+ }
+ if(real!==path||stat.isSymbolicLink()||!stat.isFile())throw Error('不支持链接或项目外文件。')
+ const expectedBuf=typeof expected==='string'?Buffer.from(expected,'utf8'):null
+ if(stat.nlink!==1||!expectedBuf||stat.size!==expectedBuf.length||!readFileSync(path).equals(expectedBuf))throw Error('文件内容或链接已变化，请重新选择最新文件。')
+ if(replacement!==undefined){
+   if(typeof replacement!=='string'||!replacement.trim()||replacement.includes('\0')||Buffer.byteLength(replacement)>65536)throw Error('写入内容无效，需为 64 KiB 以内的非空 UTF-8 文本。')
+   replaceFile(path,replacement,stat.mode&0o777)
+ }
 }

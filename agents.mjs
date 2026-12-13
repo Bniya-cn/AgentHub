@@ -72,14 +72,20 @@ export function generatedPng(session,home=process.env.CODEX_HOME||join(homedir()
   if(lstatSync(file).size>32*1024*1024)throw Error('图片大于 32 MiB，请在 Codex 中查看。')
   return readFileSync(file)
 }
-export function runAgent({agent,prompt,session,signal,cwd,structured,team=false,image=false,progress=()=>{}}){
+export function cliArgs({agent,session,team=false,engineering=false,image=false,cursorId}){
   const cx=agent==='codex',agy=agent==='antigravity',cursor=agent==='cursor'
-  if(!availability()[agent]) throw Error(agent==='claude'?'请检查 Claude Code 及 DeepSeek 服务地址':'找不到本机 '+agent+' 命令')
-  const cursorId=cursor&&(session||crypto.randomUUID())
-  const args=agy?[...(team?['--model','gemini-4-neon-high']:[]),'--input-format','stream-json','--output-format','stream-json','--mode','plan','--sandbox',
+  const agyModel=engineering?'gemini-4-neon-xhigh':team?'gemini-4-neon-high':''
+  return agy?[...(agyModel?['--model',agyModel]:[]),'--input-format','stream-json','--output-format','stream-json','--mode','plan','--sandbox',
     '--settings',JSON.stringify({permissions:{deny:['read_file(*)','command(*)','write_file(*)','read_url(*)','mcp(*)','browser(*)']}}),
     ...(session?['--conversation',session]:[])]:cursor?['-p','--output-format','stream-json','--no-memory','--no-subagents','--tools','','--permission-mode','plan','--disable-web-search',...(session?['--resume',session]:['--session-id',cursorId])]:cx?['exec',image?'--enable':'--disable','image_generation','--ignore-user-config','--disable','shell_tool','--disable','memories','--disable','shell_snapshot','--disable','plugins','-s','read-only','--json','--skip-git-repo-check',...(team?['-m','gpt-6.3-astra','-c','model_reasoning_effort="high"']:['-c','model_reasoning_effort="low"']),...(session?['resume',session]:[]),'-']:
     ['-p','--output-format','stream-json','--verbose','--include-partial-messages','--no-chrome','--tools','','--strict-mcp-config','--disable-slash-commands','--setting-sources','user','--model','deepseek-flash[1m]',...(session?['--resume',session]:[])]
+}
+export function runAgent({agent,prompt,session,signal,cwd,structured,team=false,engineering=false,image=false,progress=()=>{}}){
+  const cx=agent==='codex',agy=agent==='antigravity',cursor=agent==='cursor'
+  if(!availability()[agent]) throw Error(agent==='claude'?'请检查 Claude Code 及 DeepSeek 服务地址':'找不到本机 '+agent+' 命令')
+  const cursorId=cursor&&(session||crypto.randomUUID())
+  const agyModel=engineering?'gemini-4-neon-xhigh':team?'gemini-4-neon-high':''
+  const args=cliArgs({agent,session,team,engineering,image,cursorId})
   return new Promise((resolve,reject)=>{
     const env={...process.env}
     for(const k of ['CODEX_THREAD_ID','CODEX_INTERNAL_ORIGINATOR_OVERRIDE','CODEX_SHELL','CLAUDECODE','CLAUDE_CODE_SESSION_ID']) delete env[k]
@@ -144,7 +150,7 @@ export function runAgent({agent,prompt,session,signal,cwd,structured,team=false,
       if(agent==='claude'&&!model)return reject(Error('Claude 未报告 DeepSeek 用量，未将结果交给下一位成员。'))
       connections[agent]='已回应'
       const provider={codex:'Codex',claude:'api.deepseek.com',cursor:'cursor-agent · Grok Build 统一 CLI',antigravity:'Google Antigravity'}[agent]
-      const info={session:id,model:model||(cx?(team?'gpt-6.3-astra · high':'Codex CLI'):provider),provider,input:usage?.input_tokens,output:usage?.output_tokens,
+      const info={session:id,model:model||(cx?(team?'gpt-6.3-astra · high':'Codex CLI'):agy&&agyModel?agyModel:provider),provider,input:usage?.input_tokens,output:usage?.output_tokens,
         cache:usage?.cache_read_tokens??usage?.cached_input_tokens??usage?.cache_read_input_tokens,estimatedUSD:Number.isFinite(cost)?cost:undefined}
       if(image){
         try{

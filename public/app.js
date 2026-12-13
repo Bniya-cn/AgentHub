@@ -10,7 +10,8 @@ const glyphs={
  arrow:'M4 12h16m-6-6 6 6-6 6',inbox:'M3 14l3-10h12l3 10v6H3zM3 14h5l2 3h4l2-3h5',
  bubble:'M21 12c0 5-4 8-9 8-2 0-3-.2-4.5-1L3 21l1-5a8 8 0 1 1 17-4Z',menu:'M3 6h18M3 12h18M3 18h18',
  copy:'M8 8h12v13H8zM4 16H3V3h12v2',download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',warn:'M12 8v5m0 3v.1M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
- laptop:'M4 4h16v13H4zM2 20h20',back:'M3 10h12a6 6 0 0 1 0 12M3 10l6-6m-6 6 6 6'
+ laptop:'M4 4h16v13H4zM2 20h20',back:'M3 10h12a6 6 0 0 1 0 12M3 10l6-6m-6 6 6 6',
+ code:'m16 18 6-6-6-6M8 6l-6 6 6 6'
 }
 function icon(k,size=16){return '<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="'+glyphs[k]+'"/></svg>'}
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
@@ -27,7 +28,7 @@ function connection(a){
 const charge=r=>r.estimatedUSD!=null?'CLI 估算 $'+r.estimatedUSD.toFixed(5)+'，非实扣':'未提供费用'
 const when=ms=>new Date(ms).toDateString()===new Date().toDateString()?time(ms):new Date(ms).toLocaleDateString('zh-CN')+' '+time(ms)
 const statuses={waiting:'待回填',queued:'排队中',running:'进行中',done:'已完成',failed:'未完成',stopped:'已停止',approval:'待确认',returned:'已退回',rejected:'已拒绝',interrupted:'已中断'}
-const modes={team:['工作群','按项目分工协作，可临时换人','group'],image:['Codex 生图','生成一张图片，发送前确认','layers'],chat:['单独对话','只让点名的成员回答','bubble'],relay:['接力协作','负责人分工，队友复核，负责人修订','relay'],parallel:['并行评审','同时独立分析，再由负责人汇总','split'],write:['修改文件','先复核，再提交文件草稿供你确认','edit']}
+const modes={team:['工作群','按项目分工协作，可临时换人','group'],engineering:['工程改动','隔离修改已关联工程文件，复核并审批后写回','code'],image:['Codex 生图','生成一张图片，发送前确认','layers'],chat:['单独对话','只让点名的成员回答','bubble'],relay:['接力协作','负责人分工，队友复核，负责人修订','relay'],parallel:['并行评审','同时独立分析，再由负责人汇总','split'],write:['修改文件','先复核，再提交文件草稿供你确认','edit']}
 const hello='活动允许在截止的最后一秒报名，20:00:00 当秒有效。请检查当前规则，列出截止前、截止时、截止后一秒三种预期，再给出修正方案。'
 const time=ms=>new Date(ms).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
 const elapsed=ms=>Math.max(0,ms/1000).toFixed(1)+' 秒'
@@ -42,7 +43,14 @@ const input=$('#message'),dialog=$('#dialog')
 let switching=false,state,project,rev='',room='group',lead='codex',peer='claude',mode='relay',selected='',tab='detail',ref=null,menu='',busy=false,offline=false,transferring='',refreshID=0,toastTimer
 const tasks=()=>project.tasks.filter(t=>t.room===room)
 const focus=()=>tasks().find(t=>t.id===selected)||tasks().findLast(t=>['running','approval'].includes(t.status))||tasks().at(-1)
-const badge=t=>`<span class="tag ${t.status}">${t.mode==='external'&&t.status==='done'?'已回填':statuses[t.status]}</span>`
+const repoName=dir=>{if(!dir)return '';const s=dir.replace(/[\\/]+$/,'');return s.split(/[\\/]/).pop()||s}
+const engTarget=t=>t?.engineering?t.refs?.find(r=>r.kind==='file'):null
+const engPath=(t,full=false)=>{const f=engTarget(t);if(!f)return '';return full?t.engineering.replace(/[\\/]+$/,'')+'/'+f.name:f.name}
+const badge=t=>{
+ const cls=t.undone?'undone':t.status
+ const label=t.undone?'已撤回':t.engineering&&t.written&&t.status==='done'?'已写回':t.mode==='external'&&t.status==='done'?'已回填':statuses[t.status]
+ return `<span class="tag ${cls}">${label}</span>`
+}
 const titleFor=t=>t.text.split('\n')[0].slice(0,50)
 const draftKey=()=>project.id+':'+room
 const drafts=new Map()
@@ -132,27 +140,37 @@ function navigation(){
  ${members.map(a=>act('room','私聊 '+names[a],avatar(a)+'<span>'+names[a]+'</span>'+(connection(a)==='已回应'?'<i class="dot" title="本次启动后已回应"></i>':'<small>'+connection(a)+'</small>'),'nav member '+(room===a?'chosen':''),a)).join('')}
  ${state.team?act('team','工程协作记录',icon('layers',16)+'工程协作<span class="count">'+state.team.runs.filter(r=>r.status==='done').length+' / '+state.team.runs.length+'</span>','nav'):''}
  <div class="navlabel">项目工具</div>
+ ${act('workspace',project.workspace?'关联工程：'+project.workspace:'关联工程',icon('folder',17)+'<span>关联工程</span><small>'+esc(project.workspace?repoName(project.workspace):'未关联')+'</small>','nav doc wsNav'+(project.workspace?' linked':''))}
  ${act('external','外部交接',icon('relay',17)+'外部交接','nav')}
  ${act('openFile','查看项目文件',icon('file',17)+'<span>'+esc(project.file)+'</span>','nav doc')}
  `
- $('#sidefoot').innerHTML=act('info','成员与连接',icon('laptop',19)+'<span>本机工作台<small>AgentHub · 0.5.0</small></span>'+icon('right'),'local')
+ $('#sidefoot').innerHTML=act('info','成员与连接',icon('laptop',19)+'<span>本机工作台<small>AgentHub · 0.6.0</small></span>'+icon('right'),'local')
  $('#topbar').innerHTML=act('nav','打开侧栏',icon('menu',21),'icon navtoggle')+
-  (room==='group'?`<div class="roomTitle"><b>#</b> ${esc(project.name)}</div><span class="roommeta">${activeAgents().length} 位参与</span>`:avatar(room)+'<div class="roomTitle">'+names[room]+'</div><span class="roommeta">'+source[room]+'</span>')+
+  (room==='group'?`<div class="roomTitle"><b>#</b> ${esc(project.name)}</div><span class="roommeta" title="${esc(project.workspace||'')}">${activeAgents().length} 位参与${project.workspace?' · 工程 '+esc(repoName(project.workspace)):''}</span>`:avatar(room)+'<div class="roomTitle">'+names[room]+'</div><span class="roommeta">'+source[room]+'</span>')+
   '<div class="spacer"></div>'+(room==='group'?act('info','群成员',members.map(avatar).join(''),'faces'):'')+
   act('showPanel','任务详情',icon('fold',19),'icon')
 }
 function tools(){
  const isDM=room!=='group'
  const a=isDM?room:lead
+ const engFiles=attached().filter(v=>v.kind==='file')
  $('#tools').innerHTML=`${isDM?'<span class="dmhint">仅当前成员可见</span>':
  act('modes','工作方式',icon(modes[mode][2])+modes[mode][0]+icon('down',12),'tool')+
- (mode==='team'?act('roster','本次分工','<span class="teamNames">'+activeAgents().map(avatar).join('')+'</span>'+(onceTeams.has(project.id)?'临时分工':'分工')+icon('down',12),'tool teamPick'):mode==='image'?'':act('mention','点名成员','<b>@</b>'+names[lead]+icon('down',12),'tool'))+
+ (mode==='team'?act('roster','本次分工','<span class="teamNames">'+activeAgents().map(avatar).join('')+'</span>'+(onceTeams.has(project.id)?'临时分工':'分工')+icon('down',12),'tool teamPick'):mode==='image'?'':act('mention',mode==='engineering'?'开发成员':'点名成员','<b>@</b>'+names[lead]+icon('down',12),'tool'))+
  (['chat','team','image'].includes(mode)?'':act('peer','选择复核人',icon(mode==='parallel'?'split':'arrow',14)+names[peer]+icon('down',12),'tool'))}
- <div class="spacer"></div>${act('skillMenu','引用 Skill','/ Skill','attachTool')}${act('fileMenu','引用文件','@ 文件','attachTool')}<button class="send" aria-label="发送" type="submit">${icon('send',20)}</button>`
- $('#context').innerHTML=ref?`<div class="reference">${icon('back')}<span>${ref.label} · ${esc(ref.text.slice(0,70))}</span>${act('cancelRef','取消引用',icon('close'),'icon')}</div>`:''
- $('#caption').textContent=isDM?'私聊使用独立会话 · Shift + Enter 换行':mode==='team'?names[roster().lead]+' 主持 · '+(roster().strategy==='auto'?'按需邀请成员':'全员参与')+(roster().draft?' · 提交文件草稿':' · 直接在群里回复'):mode==='image'?'使用 Codex 的生图额度 · 发送前确认':mode==='write'?'修改只生成草稿，经你确认后写入 · Shift + Enter 换行':mode==='parallel'?'两位成员独立评审同一版本 · '+names[a]+' 汇总':mode==='relay'?names[a]+' 分工 → '+names[peer]+' 复核 → '+names[a]+' 修订':'仅点名成员回复 · Shift + Enter 换行'
- $('#citations').innerHTML=attached().map((v,i)=>'<span class="chip">'+act('seeRef','预览 '+v.name,(v.kind==='skill'?'/ ': '@ ')+esc(v.name),'chipName',i)+act('dropRef','移除 '+v.name,icon('close',13),'drop',i)+'</span>').join('')
- input.placeholder=isDM?'给 '+names[room]+' 发私信，- 选 Skill，@ 引用文件…':'输入任务，- 选 Skill，@ 引用文件或点名成员…'
+ <div class="spacer"></div>${act('skillMenu','引用 Skill','/ Skill','attachTool')}${act('fileMenu',mode==='engineering'&&!isDM?'选择工程文件':'引用文件','@ 文件','attachTool')}<button class="send" aria-label="发送" type="submit">${icon('send',20)}</button>`
+ let ctx=''
+ if(!isDM&&mode==='engineering'){
+  if(!project.workspace)ctx+=`<div class="engBar warn">${icon('folder',14)}<span>请先绑定本机 Git 根目录后再发起工程改动</span>${act('workspace','去关联工程','关联工程','textbtn')}</div>`
+  else if(engFiles.length===1)ctx+=`<div class="engBar ready" title="${esc(project.workspace+'/'+engFiles[0].name)}">${icon('code',14)}<span>目标文件：<code>${esc(engFiles[0].name)}</code><small> · ${esc(repoName(project.workspace))} · 审批前不写原文件</small></span></div>`
+  else if(engFiles.length>1)ctx+=`<div class="engBar warn">${icon('warn',14)}<span>已选 ${engFiles.length} 个工程文件，工程改动每次仅允许修改 1 个，请移除多余文件</span></div>`
+  else ctx+=`<div class="engBar">${icon('file',14)}<span>请用 @ 选择恰好 1 个已关联工程文件（不支持上传文件）</span>${act('fileMenu','选择工程文件','@ 选文件','textbtn')}</div>`
+ }
+ if(ref)ctx+=`<div class="reference">${icon('back')}<span>${ref.label} · ${esc(ref.text.slice(0,70))}</span>${act('cancelRef','取消引用',icon('close'),'icon')}</div>`
+ $('#context').innerHTML=ctx
+ $('#caption').textContent=isDM?'私聊使用独立会话 · Shift + Enter 换行':mode==='team'?names[roster().lead]+' 主持 · '+(roster().strategy==='auto'?'按需邀请成员':'全员参与')+(roster().draft?' · 提交文件草稿':' · 直接在群里回复'):mode==='engineering'?names[a]+' 隔离修改 → 自动检查与 '+names[peer]+' 复核 → 你审批后写回原文件':mode==='image'?'使用 Codex 的生图额度 · 发送前确认':mode==='write'?'修改只生成草稿，经你确认后写入 · Shift + Enter 换行':mode==='parallel'?'两位成员独立评审同一版本 · '+names[a]+' 汇总':mode==='relay'?names[a]+' 分工 → '+names[peer]+' 复核 → '+names[a]+' 修订':'仅点名成员回复 · Shift + Enter 换行'
+ $('#citations').innerHTML=attached().map((v,i)=>'<span class="chip'+(mode==='engineering'&&!isDM&&v.kind==='file'?' targetChip':'')+'">'+act('seeRef','预览 '+v.name,(v.kind==='skill'?'/ ':'@ ')+esc(v.name),'chipName',i)+act('dropRef','移除 '+v.name,icon('close',13),'drop',i)+'</span>').join('')
+ input.placeholder=isDM?'给 '+names[room]+' 发私信，- 选 Skill，@ 引用文件…':mode==='engineering'?(engFiles.length===1?'描述对 '+engFiles[0].name+' 的改动要求…':'先用 @ 选 1 个已关联工程文件，再描述改动要求…'):'输入任务，- 选 Skill，@ 引用文件或点名成员…'
  updateSend()
 }
 function updateSend(){
@@ -181,17 +199,26 @@ function actions(t){
  if(t.imported)return a('continueGroup','接着讨论','relay')
  if(t.mode==='external')return t.status==='waiting'?(state.grokReady&&t.lead==='grokbot'&&!t.delivery?a('postBrief','发送至 Routine','send'):'')+(!t.delivery||t.delivery==='declined'?a('brief','复制交接单','copy'):'')+a('receive','回填结果','edit','primary')+a('stop','停止跟进'):(t.status==='done'?a('handoff','交给队友','relay'):'')
  if(['running','queued'].includes(t.status))return a('stop','停止','stop','minor danger')
- if(t.status==='approval')return a('review','审阅草稿','edit','primary')+a('revise','返工','back')
+ if(t.status==='approval')return a('review',t.engineering?'审阅并写回':'审阅草稿','edit','primary')+a('revise','返工','back')
  if(t.room!=='group')return ['failed','stopped','interrupted'].includes(t.status)?a('retry','重新发送','back'):''
+ if(t.engineering){
+  const view=t.draft?a('review','查看变更','file'):''
+  const undo=t.status==='done'&&t.written&&!t.undone?a('confirmUndo','撤回写回','back','minor danger'):''
+  const again=['failed','stopped','interrupted'].includes(t.status)?a('retry','重新派发','back'):a('revise','返工','back')
+  return view+undo+again+(t.runs.some(r=>r.answer)?a('continueGroup','接着做','group'):'')
+ }
  return (t.runs.some(r=>r.answer)?a('continueGroup','接着做','group'):'')+(['failed','stopped','interrupted'].includes(t.status)?a('retry','重新派发','back'):a('revise','返工','back'))+(t.runs.some(r=>r.answer)?a('handoff','交给队友','relay'):'')
 }
 
 
 function timeline(t,i){
  const dm=t.room!=='group'
+ const target=engTarget(t),fullTarget=engPath(t,true)
+ const engState=t.undone?'已撤回至原文 · '+when(t.undone):t.written?'已写回工程 · '+when(t.written):t.status==='approval'?'复核通过 · 待你批准写回原文件':'隔离副本运行 · 审批前不改原文件'
  return `<article id="job-${t.id}">
- <div class="jobline">${act('select','查看此任务',icon((modes[t.mode]||external)[2],14)+' '+(modes[t.mode]||external)[0]+(t.version?' · v'+t.version:'')+(t.parent?' · 接续':'')+' '+icon('right',13),'jobtitle',t.id)}${badge(t)}<time>${when(t.at)}</time></div>
+ <div class="jobline">${act('select','查看此任务',icon((modes[t.mode]||external)[2],14)+' '+(modes[t.mode]||external)[0]+(target?' · '+esc(target.name):t.version?' · v'+t.version:'')+(t.parent?' · 接续':'')+' '+icon('right',13),'jobtitle',t.id)}${badge(t)}<time>${when(t.at)}</time></div>
  ${t.refs?.length?'<div class="sentRefs">'+t.refs.map((v,i)=>act('refHistory','查看引用 '+v.name,(v.kind==='skill'?'/ ':'@ ')+esc(v.name),'chipName',t.id+':'+i)).join('')+'</div>':''}
+ ${target?`<div class="engTarget" title="${esc(fullTarget)}">${icon('code',14)}<span class="engTargetPath"><strong>${esc(target.name)}</strong><small>${esc(repoName(t.engineering))} · ${esc(engState)}</small></span></div>`:''}
  <div class="mine"><div>${t.imported?'<strong>工程回执 · 已同步</strong><br>':''}${rich(t.text)}</div></div>
  ${t.runs.map((r,j)=>`<section class="reply">
  ${avatar(r.agent)}<div><div class="who"><strong>${names[r.agent]}</strong>${r.agent==='claude'?'<span class="model">DeepSeek</span>':''} <small>${esc(r.role)}</small><time>${time(r.start)}</time></div>
@@ -202,9 +229,10 @@ function timeline(t,i){
  ${t.picture&&t.status==='done'?`<div class="art"><img src="${pictureURL(t)}" alt="Codex 生成的图片" loading="lazy">${act('savePicture','下载图片',icon('download',15)+'下载 PNG','minor',t.id)}</div>`:''}
  ${t.status==='queued'?'<p class="quiet">正在排队，上一项处理完后自动开始。</p>':''}
  ${t.mode==='external'?'<p class="quiet">'+names[t.lead]+' · '+(delivery[t.delivery]||'手动交接，未自动发送或核验远端任务。')+(t.delivery?'。停止跟进只影响本机。':'')+'</p>':''}
+ ${t.engineering&&t.validation&&!t.error?`<div class="engCheck ${t.draft?'ok':''}">${icon(t.draft?'check':'clock',14)}<span>${esc(t.validation)}</span></div>`:''}
  ${t.error?`<div class="problem">${esc(names[t.runs.find(r=>r.status==='failed')?.agent]||'任务')}：${esc(/Individual quota reached/.test(t.error)?'额度已用尽，请更换成员后重新派发。':t.error)}</div>`:''}
  ${t.stale?'<div class="aged">文件已更新，此结果基于旧版本。</div>':''}
- ${t.draft?act('review','查看文件变更',icon('file',18)+esc(project.file)+'<span class="spacer"></span>'+(t.applied?'已写入 v'+t.applied:'查看草稿')+icon('right'),'filecard',t.id):''}
+ ${t.draft?act('review',t.engineering?'查看工程改动差异':'查看文件变更',icon(t.engineering?'code':'file',18)+'<span class="filecardName">'+esc(target?target.name:project.file)+'</span><span class="spacer"></span>'+(t.engineering?(t.undone?'已撤回 · 查看差异':t.written?'已写回 · 查看差异':'查看差异并审批'):(t.applied?'已写入 v'+t.applied:'查看草稿'))+icon('right'),'filecard',t.id):''}
  <div class="jobactions">${actions(t)}</div></article>`
 }
 function empty(){
@@ -230,14 +258,19 @@ function filePanel(){
 
 function details(){
  const t=focus()
- if(!t)return `<div class="block"><h4>项目成员</h4>${members.map(a=>'<div class="person">'+avatar(a)+names[a]+'</div>').join('')}</div><div class="block"><h4>当前文件</h4>${act('openFile','查看文件',icon('file')+esc(project.file)+icon('right'),'filecard')}</div>`
+ if(!t)return `<div class="block"><h4>项目成员</h4>${members.map(a=>'<div class="person">'+avatar(a)+names[a]+'</div>').join('')}</div><div class="block"><h4>关联工程</h4>${project.workspace?act('workspace',project.workspace,icon('folder',17)+'<span class="filecardName">'+esc(repoName(project.workspace))+'</span>'+icon('right'),'filecard')+'<p class="quiet engFullPath">'+esc(project.workspace)+'</p>':act('workspace','绑定本机 Git 目录',icon('folder',17)+'<span>绑定本机 Git 根目录</span>'+icon('right'),'filecard')}</div><div class="block"><h4>当前文件</h4>${act('openFile','查看文件',icon('file')+esc(project.file)+icon('right'),'filecard')}</div>`
  const finished=t.runs.filter(r=>r.status==='done').length
- const total=t.mode==='team'?teamSteps(t).length:t.peer?3:1
+ const total=t.engineering?engineeringSteps(t).length:t.mode==='team'?teamSteps(t).length:t.peer?3:1
+ const target=engTarget(t),fullTarget=engPath(t,true)
  return `<div class="block"><div class="row">${badge(t)}<small>${t.mode==='write'?'文件修改':(modes[t.mode]||external)[0]}</small></div>
  <h3>${esc(titleFor(t))}</h3>
- <div class="property">${t.mode==='external'?'交接给':'负责人'}<span>${avatar(t.lead)}${names[t.lead]}</span></div>
+ <div class="property">${t.mode==='external'?'交接给':t.engineering?'开发成员':'负责人'}<span>${avatar(t.lead)}${names[t.lead]}</span></div>
  ${t.teamConfig?'<div class="property">分工<span>'+(t.teamConfig.strategy==='auto'?'按需分工':'全员参与')+(t.teamConfig.draft?' · 交付草稿':'')+'</span></div>':''}
  ${t.peer?'<div class="property">复核人<span>'+avatar(t.peer)+names[t.peer]+'</span></div>':''}
+ ${t.engineering?'<div class="property">目标工程<span title="'+esc(t.engineering)+'">'+esc(repoName(t.engineering))+'</span></div>':''}
+ ${target?'<div class="property">目标文件<span class="propPath" title="'+esc(fullTarget)+'">'+esc(target.name)+'</span></div>':''}
+ ${t.engineering&&t.validation?'<div class="property">检查结果<span class="propPath" title="'+esc(t.validation)+'">'+esc(t.validation)+'</span></div>':''}
+ ${t.engineering?'<div class="property">写回状态<span>'+(t.undone?'已撤回 · '+when(t.undone):t.written?'已写回 · '+when(t.written):t.status==='approval'?'待批准写回':'未写回')+'</span></div>':''}
  ${t.version?'<div class="property">文件基线<span>v'+t.version+(t.stale?' · 已过期':'')+'</span></div>':''}
  <div class="property">任务编号<span>${t.id.slice(0,8)}</span></div>
  ${t.end&&t.start?'<div class="property">总耗时<span>'+elapsed(t.end-t.start)+'</span></div>':''}
@@ -253,7 +286,7 @@ function details(){
  ${t.mode==='parallel'&&t.runs.length>1?'<p class="quiet">独立评审 · 共享同一基线</p>':''}
  </div>
  ${t.version?`<div class="block"><h4>相关文件</h4>${act(t.draft?'review':'version','查看文件',icon('file')+esc(project.file)+'<span class="spacer"></span>v'+(t.applied||t.version)+icon('right'),'filecard',t.draft?t.id:t.version)}
- ${t.checks?checks(t.checks):''}</div>`:''}
+ ${t.checks?checks(t.checks):''}</div>`:target?`<div class="block"><h4>目标工程文件</h4>${act(t.draft?'review':'refHistory',fullTarget,icon('code')+'<span class="filecardName">'+esc(target.name)+'</span><span class="spacer"></span>'+(t.draft?(t.undone?'已撤回':t.written?'已写回':'查看差异'):'原文')+icon('right'),'filecard',t.draft?t.id:t.id+':'+t.refs.indexOf(target))}<p class="quiet engFullPath">${esc(fullTarget)}</p></div>`:''}
  ${t.runs.length&&t.mode!=='external'?'<div class="block"><h4>用量与费用</h4>'+t.runs.map(r=>'<div class="property">'+names[r.agent]+'<span>'+(r.input!=null&&r.output!=null?(r.input+r.output).toLocaleString()+' tokens':'未报告')+'</span></div>').join('')+'<p class="quiet">'+(t.runs.some(r=>r.estimatedUSD!=null)?'可查部分估算 $'+t.runs.reduce((v,r)=>v+(r.estimatedUSD||0),0).toFixed(5)+' · 非实扣':'CLI 未提供金额')+'。点执行记录查看来源。</p></div>':''}
  <div class="row actions">${actions(t)}</div>`
 }
@@ -270,7 +303,7 @@ function draw(scroll=false){
  navigation();panel();tools();route()
  $('#feed').innerHTML=tasks().length?tasks().map(timeline).join(''):empty()
  const waiting=project.tasks.find(t=>t.status==='approval')
- $('#actionHint').innerHTML=waiting?act('review','有一项草稿待你确认',icon('inbox')+'有一份文件草稿待确认 <strong>立即审阅 →</strong>','hint',waiting.id):''
+ $('#actionHint').innerHTML=waiting?act('review',waiting.engineering?'有一项工程改动待你批准写回':'有一项草稿待你确认',icon('inbox')+(waiting.engineering?'有一项工程改动（'+esc(engTarget(waiting)?.name||'文件')+'）待批准写回':'有一份文件草稿待确认')+' <strong>立即审阅 →</strong>','hint',waiting.id):''
  box.scrollTop=end||scroll?box.scrollHeight:pos
 }
 function showLog(r){
@@ -286,12 +319,115 @@ function showTeam(){
   '<section class="block"><div class="row">'+avatar(r.agent)+'<strong>'+names[r.agent]+'</strong>'+esc(r.role)+badge({status:Object.hasOwn(statuses,r.status)?r.status:'failed'})+'</div><p class="quiet">'+esc(r.model||'等待运行回执')+(r.end&&r.start?' · '+elapsed(r.end-r.start):'')+'</p><div class="answer">'+rich(r.summary||'')+'</div></section>').join('')+'</div>')
  dialog.scrollTop=pos
 }
-function modal(title,body,buttons=''){
+function modal(title,body,buttons='',wide=false){
+ dialog.classList.toggle('wide',wide)
  dialog.innerHTML=`<div class="dialogTitle"><h2>${esc(title)}</h2>${act('close','关闭',icon('close',20),'icon')}</div>
  <div class="dialogBody">${body}</div>${buttons?'<footer>'+buttons+'</footer>':''}`
  if(!dialog.open)dialog.showModal()
 }
+function diffLines(before,after){
+ const a=before.split('\n'),b=after.split('\n')
+ let head=0,tail=0
+ while(head<a.length&&head<b.length&&a[head]===b[head])head++
+ while(tail<a.length-head&&tail<b.length-head&&a[a.length-1-tail]===b[b.length-1-tail])tail++
+ const ops=[]
+ for(let i=0;i<head;i++)ops.push({type:'same',oldNo:i+1,newNo:i+1,text:a[i]})
+ const am=a.slice(head,a.length-tail),bm=b.slice(head,b.length-tail)
+ const m=am.length,n=bm.length
+ if(m&&n&&m*n<=250000){
+  const cols=n+1,dp=new Int32Array((m+1)*cols)
+  for(let i=m-1;i>=0;i--){
+   for(let j=n-1;j>=0;j--){
+    dp[i*cols+j]=am[i]===bm[j]?dp[(i+1)*cols+j+1]+1:Math.max(dp[(i+1)*cols+j],dp[i*cols+j+1])
+   }
+  }
+  let i=0,j=0
+  while(i<m&&j<n){
+   if(am[i]===bm[j]){ops.push({type:'same',oldNo:head+i+1,newNo:head+j+1,text:am[i]});i++;j++}
+   else if(dp[(i+1)*cols+j]>=dp[i*cols+j+1]){ops.push({type:'del',oldNo:head+i+1,newNo:null,text:am[i]});i++}
+   else{ops.push({type:'add',oldNo:null,newNo:head+j+1,text:bm[j]});j++}
+  }
+  while(i<m){ops.push({type:'del',oldNo:head+i+1,newNo:null,text:am[i]});i++}
+  while(j<n){ops.push({type:'add',oldNo:null,newNo:head+j+1,text:bm[j]});j++}
+ }else{
+  for(let i=0;i<m;i++)ops.push({type:'del',oldNo:head+i+1,newNo:null,text:am[i]})
+  for(let j=0;j<n;j++)ops.push({type:'add',oldNo:null,newNo:head+j+1,text:bm[j]})
+ }
+ for(let k=0;k<tail;k++){
+  const oi=a.length-tail+k,ni=b.length-tail+k
+  ops.push({type:'same',oldNo:oi+1,newNo:ni+1,text:a[oi]})
+ }
+ return ops
+}
+function renderDiff(before,after){
+ if(before===after)return '<p class="quiet">没有文本变化。</p>'
+ const ops=diffLines(before,after)
+ let added=0,removed=0
+ const ctx=3,keep=new Uint8Array(ops.length)
+ for(let k=0;k<ops.length;k++){
+  if(ops[k].type==='add')added++
+  else if(ops[k].type==='del')removed++
+  if(ops[k].type!=='same'){
+   for(let u=Math.max(0,k-ctx);u<=Math.min(ops.length-1,k+ctx);u++)keep[u]=1
+  }
+ }
+ const row=o=>`<div class="dline ${o.type}"><span class="dno">${o.oldNo??''}</span><span class="dno">${o.newNo??''}</span><span class="dsig">${o.type==='add'?'+':o.type==='del'?'-':' '}</span><code>${esc(o.text)}</code></div>`
+ const parts=[]
+ for(let k=0;k<ops.length;){
+  if(keep[k]){parts.push(row(ops[k++]));continue}
+  let end=k
+  while(end<ops.length&&!keep[end])end++
+  if(end-k<=2){for(let u=k;u<end;u++)parts.push(row(ops[u]))}
+  else parts.push(`<details class="diffFold"><summary>展开未改动的 ${end-k} 行</summary>${ops.slice(k,end).map(row).join('')}</details>`)
+  k=end
+ }
+ return `<div class="diffHead"><span>行级差异</span><span class="diffStat"><b class="add">+${added}</b><b class="del">-${removed}</b></span></div><div class="diffView">${parts.join('')}</div>`
+}
+function showWorkspace(){
+ const linked=Boolean(project.workspace)
+ modal('关联工程',
+  `<p class="quiet">绑定本机 Git 工程根目录（需包含 <code>.git</code>）。可用于 <code>@</code> 引用文件和「工程改动」。所有工程改动先在隔离副本复核，经你明确批准后才会写回原文件。</p>
+  ${linked?'<div class="engPath currentWs">当前目录：'+esc(project.workspace)+'</div>':''}
+  <label>Git 工程根目录（绝对路径）<input id="workspaceDir" type="text" value="${esc(project.workspace||'')}" placeholder="/Users/你的名字/项目根目录" autocomplete="off" spellcheck="false"></label>
+  <p class="quiet">留空并保存可解除关联。进行中或待审批的工程改动未处理前不可切换目录。</p>
+  <p class="problem" id="workspaceErr" hidden></p>`,
+  (linked?act('unlinkWorkspace','解除关联','解除关联','minor danger'):act('close','取消','取消','minor'))+
+  act('saveWorkspaceGo',linked?'进入工程改动':'保存并进入工程改动',linked?'进入工程改动':'保存并进入工程改动','minor')+
+  act('saveWorkspace',linked?'保存目录':'保存关联',linked?'保存目录':'保存关联','primary'))
+ const field=$('#workspaceDir')
+ if(field){field.focus();field.setSelectionRange(field.value.length,field.value.length)}
+}
+function clearProjectFileRefs(){
+ for(const [key,items] of references.entries()){
+  if(key.startsWith(project.id+':'))references.set(key,items.filter(v=>v.kind!=='file'))
+ }
+}
 function review(t){
+ if(t.engineering){
+  const file=engTarget(t)
+  if(!file)return toast('找不到该工程任务的目标文件快照')
+  const fullPath=engPath(t,true)
+  const peerReview=t.runs.findLast(r=>r.role==='复核'&&r.status==='done')
+  const footerNote=t.undone?'已于 '+new Date(t.undone).toLocaleString()+' 撤回写回，原文件已恢复为修改前内容。':
+   t.written?'已于 '+new Date(t.written).toLocaleString()+' 写回上述工程文件。若该文件之后未被外部修改，可撤回至修改前内容。':
+   t.status==='approval'?'点击「确认写回工程」才会直接写入上述本机文件；若原文件已变化，服务端将拒绝覆盖。此操作不会修改工作台项目文档。':
+   t.status==='rejected'?'已拒绝此变更，原工程文件未被修改。':'此变更未写回原工程文件。'
+  const buttons=t.status==='approval'
+   ?act('reject','拒绝','拒绝','minor danger',t.id)+act('revise','返工','返工','minor',t.id)+act('approve','确认写回工程','确认写回工程','primary',t.id)
+   :t.status==='done'&&t.written&&!t.undone
+   ?act('confirmUndo','撤回写回','撤回写回','minor danger',t.id)+act('close','关闭窗口','关闭','minor')
+   :act('close','关闭窗口','完成','minor')
+  modal(t.status==='approval'?'审阅并确认写回工程':'查看工程改动',
+   `<div class="engMeta"><div class="filename">${icon('code',16)}<strong>${esc(file.name)}</strong>${badge(t)}</div><div class="engPath">${esc(fullPath)}</div></div>
+   <div class="engSummary">
+    <div class="engFact"><span>自动检查</span><strong>${esc(t.validation||'未记录')}</strong></div>
+    ${peerReview?`<div class="engFact"><span>复核结果</span><div class="engReview">${avatar(peerReview.agent)}<div><strong>${names[peerReview.agent]} 复核通过</strong><p>${esc(peerReview.answer)}</p></div></div></div>`:''}
+   </div>
+   ${renderDiff(file.body,t.draft??file.body)}
+   <p class="quiet">${esc(footerNote)}</p>`,
+   buttons,true)
+  return
+ }
  const original=project.versions[t.version-1].content
  const changed=t.draft!==original
  const can=!t.issue
@@ -308,7 +444,10 @@ function roomChange(next,clear=true){
  input.value=drafts.get(draftKey())||''
  if(room==='group'){
   const last=tasks().findLast(t=>t.peer||t.mode==='team')
-  lead=last?.lead||'codex';peer=last?.peer||'claude';mode=project.teamConfigured||onceTeams.has(project.id)?'team':last?.mode||(state.team?.projectId===project.id?'team':'relay')
+  lead=last?.lead||'codex';peer=last?.peer||'claude'
+  if(peer===lead)peer=other(lead)
+  const fallback=last?.mode==='engineering'&&!project.workspace?'relay':last?.mode
+  mode=project.teamConfigured||onceTeams.has(project.id)?'team':fallback||(state.team?.projectId===project.id?'team':'relay')
  }
  dismiss();draw(true)
 }
@@ -330,9 +469,18 @@ async function submit(event,drawImage=false){
  if(menu==='references'){toast('请先选中引用，或按 Esc 关闭候选框再发送。');return}
  const isDM=room!=='group'
  const contents=input.value.trim()
- if(!drawImage&&!isDM&&(mode==='image'||(/生图|生成一张.{0,8}图|画一张|出一张图/i.test(contents)&&!/(不要|禁止|无需|不必|暂不).{0,6}(生图|画|生成)/.test(contents)))){
+ if(!drawImage&&!isDM&&(mode==='image'||(mode!=='engineering'&&/生图|生成一张.{0,8}图|画一张|出一张图/i.test(contents)&&!/(不要|禁止|无需|不必|暂不).{0,6}(生图|画|生成)/.test(contents)))){
    modal('让 Codex 生成图片？','<p>会使用一次生图请求。请写明画面主体和风格，引用的文本也会一并发送。</p><textarea id="imageBrief" rows="4" maxlength="8000">'+esc(contents)+'</textarea>',act('close','返回编辑','返回编辑','minor')+(mode==='image'?'':act('plainSend','只发消息','只发消息','minor'))+act('drawImage','确认生图','确认生图','primary'))
    return
+ }
+ if(!drawImage&&!isDM&&mode==='engineering'){
+   if(!project.workspace){toast('请先在左侧「关联工程」绑定本机 Git 根目录。');showWorkspace();return}
+   const engFiles=attached().filter(v=>v.kind==='file')
+   if(engFiles.length!==1){
+     const hasUpload=attached().some(v=>v.kind==='upload')
+     toast(engFiles.length>1?'工程改动每次只能修改 1 个工程文件，请先移除多余文件引用。':hasUpload?'工程改动只能修改已关联工程中的文件，不能使用本机上传文件，请用 @ 选择工程文件。':'请先用 @ 选择恰好 1 个已关联工程中的文件。')
+     return
+   }
  }
  busy=true;updateSend();pop()
  const msg={id:project.id,action:'send',text:contents,mode:isDM?'chat':mode,room,lead:isDM?room:lead,peer,parent:ref?.id,refs:attached().map(v=>v.kind==='upload'?v:{kind:v.kind,name:v.name,hash:v.hash})}
@@ -398,6 +546,37 @@ document.addEventListener('click',async e=>{
   link.href=URL.createObjectURL(await res.blob());link.download='AgentHub-'+t.id.slice(0,8)+'.png';link.click()
   setTimeout(()=>URL.revokeObjectURL(link.href),10000);break
  }
+ case 'workspace':showWorkspace();break
+ case 'unlinkWorkspace':case 'saveWorkspace':case 'saveWorkspaceGo':{
+  const errBox=$('#workspaceErr')
+  if(errBox){errBox.hidden=true;errBox.textContent=''}
+  const dir=a==='unlinkWorkspace'?'':($('#workspaceDir')?.value||'').trim()
+  if(a==='saveWorkspaceGo'&&!dir){
+   if(errBox){errBox.textContent='请先输入本机 Git 工程根目录（绝对路径）。';errBox.hidden=false}
+   $('#workspaceDir')?.focus();break
+  }
+  b.disabled=true
+  try{
+   const changed=a==='unlinkWorkspace'||dir!==(project.workspace||'')
+   if(changed){
+    await action({action:'workspace',dir})
+    library=null;clearProjectFileRefs()
+    await refresh(true)
+   }
+   dialog.close()
+   if(a==='saveWorkspaceGo'){
+    if(room!=='group')roomChange('group')
+    mode='engineering';if(peer===lead)peer=other(lead)
+    dismiss();draw();input.focus()
+    if(!attached().some(v=>v.kind==='file'))searchRefs('@')
+    toast('已切换到工程改动，请用 @ 选择 1 个目标文件')
+   }else toast(dir?'已关联工程：'+repoName(dir):'已解除工程关联')
+  }catch(err){
+   if(errBox){errBox.textContent=err.message;errBox.hidden=false}
+   else toast(err.message)
+  }finally{b.disabled=false}
+  break
+ }
  case 'roster':showRoster();break
  case 'useTeam':case 'saveTeam':await applyRoster(a);break
  case 'close':dialog.close();break
@@ -436,12 +615,12 @@ document.addEventListener('click',async e=>{
  case 'create':case 'project':{
   const p=a==='project'?id:(await action({action:'create',name:$('#projectName').value,sample:$('#sample').checked,code:$('#code').checked})).id
   drafts.set(draftKey(),input.value);dialog.close()
-  if(p!==project.id){switching=true;await refresh(true,p);switching=false;if(project.id===p)roomChange('group',false)}
+  if(p!==project.id){library=null;switching=true;await refresh(true,p);switching=false;if(project.id===p)roomChange('group',false)}
   break
  }
  case 'inbox':case 'all':{
   const items=project.tasks.filter(x=>a==='all'||x.status==='approval').reverse()
-  modal(a==='all'?'全部任务':'待我确认',items.map(x=>act(a==='all'?'select':'review',titleFor(x),`<span class="taskdesc">${esc(titleFor(x))}<small>${x.room==='group'?'项目协作':names[x.room]+' 私聊'} · ${when(x.at)}</small></span>${badge(x)}`,'menuitem',x.id)).join('')||'<div class="none">这里暂时没有任务</div>')
+  modal(a==='all'?'全部任务':'待我确认',items.map(x=>act(a==='all'?'select':'review',titleFor(x),`<span class="taskdesc">${esc(titleFor(x))}<small>${x.engineering&&engTarget(x)?'工程改动 · '+esc(engTarget(x).name):x.room==='group'?'项目协作':names[x.room]+' 私聊'} · ${when(x.at)}</small></span>${badge(x)}`,'menuitem',x.id)).join('')||'<div class="none">这里暂时没有任务</div>')
   break
  }
  case 'team':showTeam();break
@@ -476,7 +655,7 @@ document.addEventListener('click',async e=>{
  case 'retry':case 'handoff':case 'revise':
   go(t)
   ref=a==='retry'?(t.parent?{id:t.parent,label:'接续',text:taskBy(t.parent)?.text||''}:null):{id:t.id,label:a==='revise'?'返工':'交接',text:t.text}
-  if(a==='retry')references.set(draftKey(),t.refs||[])
+  if((a==='retry'||a==='revise')&&t.refs?.length)references.set(draftKey(),[...t.refs])
   if(t.teamConfig&&a!=='handoff')onceTeams.set(project.id,t.teamConfig)
   mode=a==='handoff'?'chat':t.mode
   peer=t.peer||other(t.lead)
@@ -486,8 +665,22 @@ document.addEventListener('click',async e=>{
  case 'stop':await action({action:'stop',task:id});await refresh(true);break
  case 'review':review(t);break
  case 'approve':case 'reject':
+  b.disabled=true
   await action({action:'decide',task:t.id,decision:a})
-  dialog.close();await refresh(true);toast(a==='approve'?'已写入新版本':'已拒绝，文件未变');break
+  dialog.close();await refresh(true);toast(a==='approve'?(t.engineering?'已写回工程文件':'已写入新版本'):'已拒绝，文件未变');break
+ case 'confirmUndo':{
+  const fullPath=engPath(t,true)
+  modal('确认撤回工程写回',
+   `<p>确定要将下方工程文件恢复为本次修改前的内容吗？</p>
+   <div class="engPath">${esc(fullPath)}</div>
+   <p class="quiet">若写回后该文件被外部或其他任务修改过，服务端会拒绝覆盖并保留当前内容。</p>`,
+   act('review','返回查看差异','返回查看','minor',t.id)+act('undoEngineering','确认撤回写回','确认撤回写回','primary dangerBtn',t.id))
+  break
+ }
+ case 'undoEngineering':
+  b.disabled=true
+  await action({action:'undoEngineering',task:t.id})
+  dialog.close();await refresh(true);toast('已撤回，工程文件已恢复');break
  case 'edit':{
   const v=project.versions.at(-1)
   modal('编辑共享文件','<h4>'+esc(project.file)+' · v'+v.n+'</h4><textarea id="doc" rows="12" maxlength="32000">'+esc(v.content)+'</textarea><p class="quiet">可从文本文件导入内容。保存会生成新版本，进行中的旧版评审会被标记为过期。</p><input id="import" type="file" aria-label="导入文本" accept=".md,.txt,.json,.csv,.js,.ts,.vue,.css,.html,.py,.yaml,.yml">',act('save','保存新版本','保存新版本','primary',v.n))
@@ -546,6 +739,7 @@ document.addEventListener('click',async e=>{
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape')dismiss()
  if(e.key==='Enter'&&e.target.id==='projectName'&&!e.isComposing)dialog.querySelector('[data-action=create]').click()
+ if(e.key==='Enter'&&e.target.id==='workspaceDir'&&!e.isComposing)dialog.querySelector('[data-action=saveWorkspace]')?.click()
 })
 dialog.addEventListener('click',e=>{if(e.target===dialog&&e.offsetX<0)dialog.close()})
 await refresh(true,localStorage.getItem('agenthub.activeProject')||'')
@@ -553,14 +747,25 @@ if(project)roomChange('group',false)
 setInterval(()=>{if(!switching&&!busy)refresh()},1250)
 
 
+function engineeringSteps(t){
+ const peerAgent=t.peer||other(t.lead)
+ const steps=t.runs.map(r=>[r.agent,r.role])
+ if(!steps.length)return [[t.lead,'实现'],[peerAgent,'复核']]
+ if(['queued','running'].includes(t.status)){
+  const last=t.runs.at(-1)
+  if(last.role==='实现'||last.role==='修订')steps.push([peerAgent,'复核'])
+ }
+ return steps
+}
 function route(){
  const el=$('#route'),t=focus()
  if(!t||room!=='group'){el.replaceChildren();delete el.dataset.route;return}
  const others=tasks().filter(x=>x.id!==t.id&&['running','approval'].includes(x.status))
  const parallel=t.mode==='parallel'
- const steps=t.mode==='team'?teamSteps(t):t.peer?[[t.lead,parallel?'独立评审':'分工'],[t.peer,parallel?'独立评审':'复核'],[t.lead,parallel?'汇总':'修订']]:[[t.lead,t.mode==='external'?'手动交接':t.mode==='image'?'生图':'答复']]
- const html=`<div class="routeLine ${t.mode==='team'?'groupRun':''}">
+ const steps=t.engineering?engineeringSteps(t):t.mode==='team'?teamSteps(t):t.peer?[[t.lead,parallel?'独立评审':'分工'],[t.peer,parallel?'独立评审':'复核'],[t.lead,parallel?'汇总':'修订']]:[[t.lead,t.mode==='external'?'手动交接':t.mode==='image'?'生图':'答复']]
+ const html=`<div class="routeLine ${t.mode==='team'||steps.length>3?'groupRun':''}">
  ${act('select','定位当前任务',badge(t)+icon('right',12),'jump',t.id)}
+ ${t.engineering&&engTarget(t)?`<span class="routeFile" title="${esc(engPath(t,true))}">${icon('code',12)}${esc(engTarget(t).name)}</span>`:''}
  ${others.length?act('select','切换到另一项任务','另 '+others.length+' 项','textbtn',others[0].id):''}
  ${steps.map(([a,label],i)=>{
   const s=(t.imported?t.runs.find(r=>r.agent===a):t.runs[i])?.status||'next'
@@ -597,9 +802,15 @@ async function searchRefs(forced){
     if(seq!==lookup)return
     library={id,...data}
   }
+  const engMode=!skills&&room==='group'&&mode==='engineering'
   const add=(kind,name,label=name)=>candidates.push({kind,name,label})
   if(skills){
     for(const s of library.skills)if(s.includes(q))add('skill',s)
+  }else if(engMode){
+    for(const path of library.files)if(path.toLowerCase().includes(q))add('file',path)
+    for(const a of members)if(names[a].toLowerCase().includes(q))add('member',a,names[a])
+    if(project.file.toLowerCase().includes(q))add('document',project.file)
+    for(const path of localFiles.get(project.id)?.keys()||[])if(path.toLowerCase().includes(q))add('upload',path)
   }else{
     if(room==='group')for(const a of members)if(names[a].toLowerCase().includes(q))add('member',a,names[a])
     if(project.file.toLowerCase().includes(q))add('document',project.file)
@@ -611,9 +822,10 @@ async function searchRefs(forced){
   const count=candidates.length
   candidates=candidates.slice(0,60)
   if(!skills){add('pickFiles','','选择本机文件…');add('pickFolder','','选择项目文件夹…')}
-  const header=skills?'Skill · 输入名称筛选':room==='group'?'成员与文件':'文件'
+  const header=skills?'Skill · 输入名称筛选':engMode?'工程文件 · 选 1 个修改目标':room==='group'?'成员与文件':'文件'
+  const emptyHint=engMode&&!project.workspace?'当前项目未关联 Git 工程，请先在左侧点击「关联工程」。':'没有匹配项'
   box.innerHTML='<div class="libHint">'+header+' · '+count+(count>60?'（显示前 60 项）':'')+'</div>'+
-   (count?'':'<div class="libHint">没有匹配项</div>')+
+   (count?'':'<div class="libHint">'+emptyHint+'</div>')+
    candidates.map((c,i)=>'<button type="button" role="option" id="option-'+i+'" data-action="chooseRef" data-id="'+i+'" class="libOption" aria-label="'+esc(c.label)+'">'+
     (c.kind==='member'?avatar(c.name):icon(c.kind==='skill'?'layers':c.kind==='pickFolder'?'folder':'file',16))+
     '<span>'+esc(c.label)+'</span><small>'+(c.kind==='member'?'点名':refKind[c.kind]||'')+'</small></button>').join('')+
