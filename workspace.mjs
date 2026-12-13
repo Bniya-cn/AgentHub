@@ -509,8 +509,11 @@ export class PreviewManager{
   status(projectId){
     const e=this.entries.get(projectId)
     if(!e)return null
-    const {child,timer,sandboxRoot,buildController,...pub}=e
+    const {child,timer,sandboxRoot,workDir,buildController,...pub}=e
     return pub
+  }
+  workDirOf(projectId){
+    return this.entries.get(projectId)?.workDir||''
   }
   async start({projectId,repoDir,target,changes=null,taskId=null}){
     if(!['react','vue'].includes(target))throw Error('仅支持启动 React 或 Vue 本地预览。')
@@ -538,7 +541,7 @@ export class PreviewManager{
     const entry={
       projectId,target,taskId,url:'',port:0,pid:0,status:needsBuild?'building':'starting',
       built:false,buildSummary:'',buildDurationMs:0,
-      startedAt,expiresAt:startedAt+this.timeoutMs,log:'',error:'',child:null,timer:null,sandboxRoot,buildController
+      startedAt,expiresAt:startedAt+this.timeoutMs,log:'',error:'',child:null,timer:null,sandboxRoot,workDir:sb.workDir,buildController
     }
     this.entries.set(projectId,entry)
     this.onChange?.()

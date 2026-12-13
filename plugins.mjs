@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto'
 import {folder} from './refs.mjs'
 import {discoverTests} from './autonomous.mjs'
 import {inspectWorkspace} from './workspace.mjs'
+import {inspectEgo} from './ego.mjs'
 
 const defaultSkillsHome=join(homedir(),'.codex','skills')
 // Explicit finite whitelist of read-only private skills; video, marketing, external-outbound, and security-sensitive skills are excluded.
@@ -24,8 +25,26 @@ export const ALLOWED_SKILLS=Object.freeze([
   'codex-anti-ai-slop-zh'
 ])
 const MAX_AUTO_SKILLS=2
+const MAX_MANUAL_SKILLS=6
 const MAX_SKILL_BYTES=8192
 const MAX_AUTO_TOTAL_BYTES=12288
+const MAX_MANUAL_TOTAL_BYTES=24576
+
+const SKILL_LABELS={
+  'codex-frontend-ui':'前端视觉与交互',
+  'codex-frontend-design':'前端界面设计',
+  'codex-design-taste-frontend':'前端视觉品位',
+  'codex-ui-ux-pro-max':'UI/UX 体验规范',
+  'codex-impeccable':'界面细节打磨',
+  'codex-page-testing':'页面测试与验收',
+  'codex-test-strategy':'测试策略与回归',
+  'codex-debug':'调试与报错排查',
+  'codex-code-review':'代码审查复核',
+  'codex-product-discovery':'产品体验探索',
+  'codex-requirements':'需求拆解规划',
+  'codex-writing-zh':'中文产品表达',
+  'codex-anti-ai-slop-zh':'中文去套话表达'
+}
 
 const GREETING_RE=/^(?:你好|您好|嗨|哈喽|在吗|早安|晚安|谢谢|感谢|多谢|好的|收到|明白|ok|hi|hello|hey|thanks|thx)[！!。.?？，,\s]*$/i
 
@@ -84,7 +103,9 @@ function readWhitelistedSkill(rootReal,name){
   let raw
   try{raw=new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(skillFile))}catch{return null}
   if(!raw.trim()||raw.includes('\0'))return null
-  return {name,raw}
+  const descMatch=raw.match(/^description:\s*(.+)$/m)
+  const desc=(descMatch?descMatch[1].trim().replace(/^["']|["']$/g,''):'').slice(0,90)
+  return {name,label:SKILL_LABELS[name]||name,description:desc,raw}
 }
 
 function scanWhitelistedSkills(skillsDir){
@@ -147,6 +168,13 @@ export function resolveWorkbenchTools(project,{root,grokReady=false}={}){
       }
     )
   }
+  const ego=inspectEgo()
+  tools.push({
+    id:'ego-browser',
+    label:'Ego 自动页面验收',
+    status:ego.ready?'ready':'missing',
+    detail:ego.ready?'已发现本机 ego-browser，可运行固定受控页面验收与截图采集':ego.reason
+  })
   // External outbound plugins are never auto-enabled; show manual-only restriction clearly.
   tools.push({
     id:'external-grok',
@@ -162,31 +190,79 @@ export function listPluginStatus(project,{root,skills=defaultSkillsHome,grokRead
   return {
     enabled:project.autoPlugins!==false,
     availableSkills:installed.map(s=>s.name),
+    installedDetails:installed.map(s=>({name:s.name,label:s.label,description:s.description})),
     tools:resolveWorkbenchTools(project,{root,grokReady})
   }
 }
 
-export function resolveAutoPlugins({project,text='',mode='chat',userMode='developer',manualRefs=[],root,skills=defaultSkillsHome,grokReady=false}){
+export function resolveAutoPlugins({project,text='',mode='chat',userMode='developer',manualRefs=[],pluginSelection=null,root,skills=defaultSkillsHome,grokReady=false}){
   const tools=resolveWorkbenchTools(project,{root,grokReady})
-  const manualSkills=(Array.isArray(manualRefs)?manualRefs:[]).filter(r=>r?.kind==='skill')
+  const manualList=Array.isArray(manualRefs)?manualRefs:[]
+  const manualSkills=manualList.filter(r=>r?.kind==='skill')
   const manualNames=new Set(manualSkills.map(r=>r.name))
   const summarySkills=manualSkills.map(r=>({name:r.name,reason:'手动引用（优先）',source:'manual',chars:(r.body||'').length,truncated:false}))
   const enabled=project.autoPlugins!==false
+  const selMode=pluginSelection?.mode||'auto'
+  if(!['auto','manual','none'].includes(selMode))throw Error('无效的插件选择模式。')
+  if(mode==='image'||mode==='external'||selMode==='none'){
+    return {injectedRefs:[],summary:{enabled,mode:selMode==='none'?'none':'auto',skills:summarySkills,tools}}
+  }
+  if(selMode==='manual'){
+    const requested=Array.isArray(pluginSelection?.skills)?pluginSelection.skills:[]
+    if(requested.length>MAX_MANUAL_SKILLS)throw Error('单条消息最多同时选择 '+MAX_MANUAL_SKILLS+' 个插件。')
+    if(!requested.length){
+      return {injectedRefs:[],summary:{enabled,mode:'manual',skills:summarySkills,tools}}
+    }
+    if(!skills||!statSync(skills,{throwIfNoEntry:false})?.isDirectory()){
+      throw Error('本机未找到可读的插件目录（~/.codex/skills）。')
+    }
+    let rootReal
+    try{rootReal=realpathSync(skills)}catch{throw Error('无法读取本机插件目录。')}
+    const injectedRefs=[]
+    const seen=new Set()
+    let usedBytes=0
+    for(const rawName of requested){
+      if(typeof rawName!=='string'||!rawName.trim())throw Error('插件名称无效。')
+      const name=rawName.trim()
+      if(seen.has(name))continue
+      seen.add(name)
+      // Strict whitelist validation: never allow arbitrary or non-whitelisted skill paths.
+      if(!ALLOWED_SKILLS.includes(name))throw Error('所选插件不在安全白名单中：'+name)
+      // Deduplicate against skills already manually attached via / Skill references.
+      if(manualNames.has(name))continue
+      const item=readWhitelistedSkill(rootReal,name)
+      if(!item)throw Error('本机未安装或无法读取所选插件：'+name)
+      const {body,truncated}=truncateSkill(item.raw)
+      const bytes=Buffer.byteLength(body,'utf8')
+      if(usedBytes+bytes>MAX_MANUAL_TOTAL_BYTES)throw Error('所选插件总内容超过 24 KiB 上限，请减少同时选中的插件数。')
+      usedBytes+=bytes
+      injectedRefs.push({
+        kind:'skill',
+        name,
+        body,
+        hash:createHash('sha256').update(body).digest('hex'),
+        auto:false,
+        source:'selected'
+      })
+      summarySkills.push({name,label:item.label,reason:'手动多选插件',source:'selected',chars:body.length,truncated})
+    }
+    return {injectedRefs,summary:{enabled,mode:'manual',skills:summarySkills,tools}}
+  }
   const cleanText=typeof text==='string'?text.trim():''
-  if(!enabled||mode==='image'||mode==='external'||!cleanText||GREETING_RE.test(cleanText)){
-    return {injectedRefs:[],summary:{enabled,skills:summarySkills,tools}}
+  if(!enabled||!cleanText||GREETING_RE.test(cleanText)){
+    return {injectedRefs:[],summary:{enabled,mode:'auto',skills:summarySkills,tools}}
   }
   const matchedBuckets=INTENT_BUCKETS.filter(b=>b.textRe.test(cleanText))
   if(!matchedBuckets.length){
-    return {injectedRefs:[],summary:{enabled,skills:summarySkills,tools}}
+    return {injectedRefs:[],summary:{enabled,mode:'auto',skills:summarySkills,tools}}
   }
   if(!skills||!statSync(skills,{throwIfNoEntry:false})?.isDirectory()){
-    return {injectedRefs:[],summary:{enabled,skills:summarySkills,tools}}
+    return {injectedRefs:[],summary:{enabled,mode:'auto',skills:summarySkills,tools}}
   }
   let rootReal
-  try{rootReal=realpathSync(skills)}catch{return {injectedRefs:[],summary:{enabled,skills:summarySkills,tools}}}
+  try{rootReal=realpathSync(skills)}catch{return {injectedRefs:[],summary:{enabled,mode:'auto',skills:summarySkills,tools}}}
 
-  const slotsLeft=Math.max(0,Math.min(MAX_AUTO_SKILLS,6-(Array.isArray(manualRefs)?manualRefs.length:0)))
+  const slotsLeft=Math.max(0,Math.min(MAX_AUTO_SKILLS,6-manualList.length))
   const injectedRefs=[]
   const pickedNames=new Set(manualNames)
   let usedBytes=0
@@ -212,9 +288,9 @@ export function resolveAutoPlugins({project,text='',mode='chat',userMode='develo
         hash:createHash('sha256').update(body).digest('hex'),
         auto:true
       })
-      summarySkills.push({name,reason:'自动匹配：'+bucket.label,source:'auto',chars:body.length,truncated})
+      summarySkills.push({name,label:item.label,reason:'自动匹配：'+bucket.label,source:'auto',chars:body.length,truncated})
       break
     }
   }
-  return {injectedRefs,summary:{enabled,skills:summarySkills,tools}}
+  return {injectedRefs,summary:{enabled,mode:'auto',skills:summarySkills,tools}}
 }

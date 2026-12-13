@@ -4,6 +4,7 @@ import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {catalog,readRef,folder} from './refs.mjs'
 import {inspectWorkspace} from './workspace.mjs'
+import {inspectEgo} from './ego.mjs'
 import {Hub} from './hub.mjs'
 import {availability,connections,readQuota} from './agents.mjs'
 import {randomUUID} from 'node:crypto'
@@ -41,12 +42,17 @@ const app=createServer(async(req,res)=>{
       res.writeHead(200,{'Content-Type':'image/png','Cross-Origin-Resource-Policy':'same-origin'})
       res.end(data);return
     }
+    if(req.method==='GET'&&url.pathname==='/api/evidence'&&req.headers['sec-fetch-site']==='same-origin'){
+      const data=hub.evidence(url.searchParams.get('id'),url.searchParams.get('task'),url.searchParams.get('file'))
+      res.writeHead(200,{'Content-Type':'image/png','Cross-Origin-Resource-Policy':'same-origin'})
+      res.end(data);return
+    }
     if(req.headers['x-agenthub']!=='local'){res.writeHead(403);res.end();return}
     if(req.method==='GET'&&['/api/catalog','/api/reference'].includes(url.pathname)){
       const p=hub.project(url.searchParams.get('id'))
       if(url.pathname==='/api/catalog'){
         const dir=folder(root,p.id)
-        return json({...catalog(p,{root}),workspaceInfo:dir?inspectWorkspace(dir):null})
+        return json({...catalog(p,{root}),workspaceInfo:dir?inspectWorkspace(dir):null,ego:inspectEgo()})
       }
       return json(readRef(p,url.searchParams.get('kind'),url.searchParams.get('name'),{root}))
     }
@@ -63,7 +69,7 @@ const app=createServer(async(req,res)=>{
           if(Array.isArray(record.runs)) team=record
         }catch{}
       }
-      return json({rev,projects,project:hub.get(id),available:availability(),connections,grokReady,team})
+      return json({rev,projects,project:hub.get(id),available:availability(),connections,grokReady,ego:inspectEgo(),team})
     }
     if(req.method!=='POST'||url.pathname!=='/api/action'||!req.headers['content-type']?.startsWith('application/json')){
       res.writeHead(404);res.end();return
