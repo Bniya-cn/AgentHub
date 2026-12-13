@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>AgentHub · 项目协作</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="layout">
+<aside id="sidebar">
+ <div class="brand"><svg viewBox="0 0 32 32" width="29" height="29" fill="none"><path d="M4 23 14 5q2-3 4 0l10 18q2 4-2 4h-6l-4-8-4 8H6q-4 0-2-4Z" fill="#85e5bd"/><path d="M10 16h12" stroke="#172621" stroke-width="3"/></svg>AgentHub</div>
+ <div id="navigation"></div>
+ <div id="sidefoot"></div>
+</aside>
+<main>
+ <header id="topbar"></header>
+ <div id="route" aria-live="polite"></div>
+ <div id="thread"><div id="feed" aria-live="polite"></div></div>
+ <div id="bottom">
+  <div id="actionHint"></div>
+  <form id="editor">
+    <div id="context"></div>
+    <div id="citations"></div>
+    <input type="file" id="pickFiles" multiple hidden>
+    <input type="file" id="pickFolder" webkitdirectory multiple hidden>
+    <textarea rows="2" id="message" aria-controls="popover" aria-autocomplete="list" maxlength="8000" placeholder="给项目组发消息，输入 @ 点名成员…" aria-label="消息"></textarea>
+    <div id="tools"></div>
+    <div id="popover" hidden></div>
+  </form>
+  <div id="caption"></div>
+ </div>
+</main>
+<aside id="panel"></aside>
+</div>
+<button id="shade" data-action="dismiss" aria-label="关闭侧栏"></button>
+<dialog id="dialog"></dialog>
+<div id="notice" role="status" hidden></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

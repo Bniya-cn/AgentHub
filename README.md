@@ -1,0 +1,140 @@
+<p align="center"><img src="docs/images/icon.png" width="88" alt="AgentHub 应用图标"></p>
+<h1 align="center">AgentHub</h1>
+<p align="center">把 Codex、Claude Code、Cursor 和 Antigravity 请进同一个项目群。</p>
+<p align="center">
+  <a href="https://github.com/Bniya-cn/AgentHub/releases/latest">下载桌面版</a> ·
+  <a href="#先跑一次协作">先跑一次协作</a> ·
+  <a href="#项目分工">项目分工</a> ·
+  <a href="#从源码运行">从源码运行</a> ·
+  <a href="LICENSE">MIT</a>
+</p>
+
+你可以让一位成员直接回答，也可以把同一个问题交给几位成员，等他们分别交付，再让主持人汇总。AgentHub 在本机启动你已经安装并登录的 CLI，按项目保存对话、文件版本和执行记录。
+
+![活动报名项目里，Codex 主持，Antigravity、Claude Code 和 Cursor 分别从开发、测试、页面验收角度回答](docs/images/team.png)
+
+*真实运行截图：四位成员一起核对报名截止时间。上方显示分工路线，右侧可以打开每一步的执行记录。本文截图来自 macOS 上的实际工作台，部分取自此前版本。*
+
+## 安装
+
+| 平台 | 下载和启动 |
+| --- | --- |
+| macOS 14+ · Apple Silicon | 从 [Releases](https://github.com/Bniya-cn/AgentHub/releases/latest) 下载 macOS 压缩包，解压后打开 `AgentHub.app`。需要 Node.js 26，桌面版从 `/opt/homebrew/bin/node` 启动它。提供本地签名包，未经 Apple 公证。 |
+| Windows x64 · 预览版 | 下载 [Windows 压缩包](https://github.com/Bniya-cn/AgentHub/releases/latest/download/AgentHub-Windows-x64.zip)，完整解压后双击 `AgentHub.exe`。已包含 Node.js；需要 .NET Framework 4.8 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。遇到问题可运行 `Check.cmd`。 |
+
+Windows 包已交叉编译并检查文件，服务层在 macOS 上做过自检。Windows 原生窗口、账号和 CLI 尚未在 Windows 真机验证。两个平台都只需先配好一个成员即可开始。
+
+| 工作台成员 | 本机需要的命令 | 当前适配 |
+| --- | --- | --- |
+| Codex | `codex` | 工作群使用 `gpt-6.3-astra`，推理强度 high。生图要求当前 CLI 和账号支持内置图片工具。 |
+| Claude Code | `claude` | 此版针对 DeepSeek 适配，检查 `ANTHROPIC_BASE_URL` 或用户设置中的地址是否为 `https://api.deepseek.com`，调用 `deepseek-flash[1m]`。 |
+| Cursor | `cursor-agent` | 按 Grok Build 统一 CLI 的流式事件接入，不会直接操控编辑器窗口。 |
+| Antigravity | `agy` | 工作群使用 `gemini-4-neon-high`。 |
+
+先在终端确认对应命令可以登录和回答。macOS 优先检查 `~/.local/bin`，再查 PATH；Windows 支持用户目录和 PATH 中的原生命令、npm 命令入口。模型名和参数见 [agents.mjs](agents.mjs)。安装 CLI 不代表账号有对应模型或额度。
+
+## 先跑一次协作
+
+1. 打开内置「活动报名」项目。左侧点击一位成员开始私聊，先发一句“你好”。能收到回复后，回到「项目协作」。
+2. 打开「项目分工」，选择已登录的成员和主持人。初次试用建议选两位，选择「全员参与」，点击「仅本次使用」。
+3. 在输入框里发送下面的任务。等两人返回后，点右侧「执行记录」查看每一步的来源和耗时。
+
+> 目前的报名规则里，20:00:00 当秒能报名吗？请对比 19:59:59、20:00:00 和 20:00:01，写出各自的判断依据。
+
+样例初始值是 `inclusive: false`，三个时点应该得到「允许、拒绝、拒绝」。想让截止当秒也有效？选「修改文件」，或在「项目分工」里勾选「提交文件草稿」，再发送：
+
+> 保持截止时间不变，让 20:00:00 当秒也能报名。请提交完整修改后的规则文件。
+
+打开「审阅草稿」，核对三个时点变为「允许、允许、拒绝」后再确认。确认会在工作台里产生 v2。打开「项目文件」→ v1 →「恢复为新版本」可以找回原内容，同时保留 v2。
+
+![草稿审核显示 inclusive 从 false 改为 true，以及三个边界检查和拒绝、退回修改、确认写入按钮](docs/images/approval.png)
+
+## 项目分工
+
+主持人可以换，擅长方向也可以改。比如让 Claude Code 主持产品文案，邀请 Codex 负责视觉设计；下一次再让 Antigravity 主持开发讨论。方向是偏好，消息中的本轮要求优先。
+
+![项目分工：选 Claude Code 主持，可以按需分工或全员参与，支持提交草稿、仅本次使用和保存为项目默认](docs/images/roles.png)
+
+- **按需分工**：主持人可以直接回答，也可以只找需要的成员。**全员参与**：勾选的成员都会参与。未勾选的成员不会收到本轮请求。
+- **仅本次使用**：只覆盖下一次工作群任务。**保存为项目默认**：在这个项目下保留主持人、成员、擅长方向和交付偏好。
+- **接着做**：引用指定任务继续，减少“开始工作”时丢失上文的问题。群任务还会带上最近最多 8 条已完成群任务的讨论片段，总计至多 14,000 字符，不自动带入私聊。
+- **提交文件草稿**：由主持人整理成完整文件，等你确认后写入工作台副本。你也可以只安排一个成员交付。原始仓库文件不会被覆盖。
+
+| 其他工作方式 | 适用场景 |
+| --- | --- |
+| 单独对话 | 在群里点名一位成员，或在私聊里接续原生会话。 |
+| 接力协作 | 负责人先起草，指定队友复核，负责人回到原会话修订。 |
+| 并行评审 | 两人独立审阅同一文件版本，再对照结论。 |
+| 修改文件 | 双人复核并提交草稿。同一项目的后续修改会等待当前审批。 |
+| Codex 生图 | 直接请求一张图片，收到实际 PNG 后才能下载。 |
+
+## 让 Codex 生图
+
+在群里输入「让 Codex 生图」，补充画面描述，选择「确认生图」。如果只是讨论生图功能，选择「只发消息」。生图可能消耗账号额度。普通文字协作不会自动打开生图工具。
+
+![AgentHub 的真实生图回执：Codex 返回暖色咖啡馆页面和小白面板预览，群内可下载 PNG](docs/images/image.png)
+
+*上图是工作台截图，其中的咖啡馆界面是 Codex 生成的设计预览，并非已经实现的网页。*
+
+## 引用文件和 Skill
+
+输入 `@` 搜索成员、项目文档或已关联目录的文件，也可以直接选择本机文件或文件夹。输入 `-`、`——` 或 `/` 搜索 `~/.codex/skills/codex-*/SKILL.md`。用方向键选择、Enter 或 Tab 确认、Esc 关闭。点标签能检查即将发送的内容。
+
+![输入 @agentPanel 后，候选框列出匹配的工程文件；输入框上方已选中页面测试 Skill](docs/images/references.png)
+
+每轮最多 6 个 UTF-8 文本引用，单项 64 KiB，合计 96 KiB。Skill 提供工作指南，不会自动安装工具、执行脚本或赋予文件写入权限。手动选择的文件夹只在当前页面、当前项目中可用。
+
+## 看进度与结果
+
+每位成员的「工作过程」显示对应 CLI 确实报告的事件、经过时间和公开工作说明。不同 CLI 提供的粒度不同。工作台不显示模型的私有推理。点击「停止」可中断本地任务；重启后已中断的运行不会自动重发。
+
+![Claude Code 的公开工作说明和 Cursor 的启动、收到任务、会话及生成回复时间线](docs/images/progress.png)
+
+模型调用使用各自账号。只有 CLI 回传了费用估算时才显示金额，缺失不等于免费。一般群聊是受限的文字协作，能提供方案、代码、测试用例和文件草稿。它不会因为被分配了“测试”或“发布”角色就自动运行浏览器、执行命令、推送 Git 或修改外部工程。
+
+## 从源码运行
+
+安装 Git 和 Node.js 26。服务端只用 Node 内置模块，不需要安装 npm 依赖。先退出正在运行的桌面版，再执行：
+
+```sh
+git clone https://github.com/Bniya-cn/AgentHub.git
+cd AgentHub
+node server.mjs
+```
+
+打开 [本机工作台](http://127.0.0.1:48739/)。服务只监听本机回环地址。按 Ctrl+C 结束。可用 `AGENTHUB_PORT` 和 `AGENTHUB_DATA` 指定独立测试端口及数据目录，不要让两个进程共用一个数据目录。
+
+```sh
+node --test "test/*.test.mjs"
+```
+
+**macOS**：安装 Xcode 命令行工具后，在仓库根目录执行：
+
+```sh
+bash build.sh ../AgentHub.app
+open ../AgentHub.app
+```
+
+**Windows x64**：在有 Python 3.10+ 和 .NET 10 Runtime 的构建机上运行以下命令。构建脚本下载并校验固定版本的编译器、.NET Framework 参考程序集、WebView2 SDK 和 Node.js，输出 `dist/AgentHub-Windows-x64.zip`。
+
+```sh
+python windows/build.py
+```
+
+包内 `Check.cmd` 在临时目录检查服务、访问控制、保存、重启及退出，不会发送模型任务。通过后仍需打开应用检查窗口和各 CLI。
+
+## 数据与连接
+
+项目、消息、引用快照、草稿、图片和文件版本保存在本机。macOS 默认目录为 `~/Library/Application Support/AgentHub-M2/`，Windows 为 `%LOCALAPPDATA%\AgentHub\Data`。原生会话由相应 CLI 管理。模型服务会收到本轮使用的任务、共享内容和选中的引用；本地保存不等于离线推理。
+
+「外部交接」可复制任务单并手动回填。Grok Bot Routine 还支持通过进程环境配置 `AGENTHUB_GROK_URL` 和 `AGENTHUB_GROK_KEY`，在界面确认后发送。HTTP 200 仅代表已接收，仍须核对远端结果。请不要将私钥、令牌或真实数据库提交到仓库。
+
+## 许可
+
+AgentHub 源码采用 [MIT](LICENSE)。第三方 CLI、模型服务、WebView2 和 Node.js 适用各自的许可及服务条款；Windows 分发包内附所含运行组件的许可。
+
+## 参考与致谢
+
+- [Codeg](https://github.com/spacering-net/codeg) 的[多 Agent 协作](https://docs.codeg.app/guide/multi-agent)为会话续接、任务委派和结果回传提供了参考。AgentHub 独立实现了桌面窗口、任务调度和 SQLite 存储，不依赖 Codeg 运行时。
+- [agentchattr](https://github.com/bcurts/agentchattr) 启发了本地群聊和点名协作；[Grok Bot](https://x.ai/news/introducing-grok-bot) 启发了常驻队友的交互。可选的外部投递参考了 [Routine triggers](https://docs.grok.com/grok-bot/routine-triggers)。
+- [Visual Code Tuner](https://github.com/Bniya-cn/visual-code-tuner) 是用于验证协作、文件引用和设计预览的实际案例。
