@@ -5,6 +5,7 @@ import {spawn,spawnSync} from 'node:child_process'
 import {mkdirSync,readdirSync,readFileSync,writeFileSync,lstatSync,realpathSync,rmSync,rmdirSync} from 'node:fs'
 import {windows,stopProcess} from './platform.mjs'
 import {folder,readRef,safePath,protectedDoc,isGitMarker,replaceFile,blocked,relativeFile,isTestFile} from './refs.mjs'
+import {threeWayMerge,formatMergeConflicts} from './team.mjs'
 export {unifiedDiff,formatBatchDiffs,truncateDiffNotice} from './public/diff.js'
 
 const hash=s=>createHash('sha256').update(s).digest('hex')
@@ -368,6 +369,100 @@ export function validateCandidateChanges(workDir,rawChanges,baselineSet,opts={})
     changes.push({path:rel,op,before,beforeHash,after:content,afterHash:hash(content)})
   }
   return changes
+}
+
+export function mergeWorkerChanges(workDir,workerChangeSets,workerMeta=[],opts={}){
+  if(!Array.isArray(workerChangeSets)||!workerChangeSets.length){
+    return {ok:false,changes:null,mergedFiles:[],conflicts:[],problem:'没有可合并的并行文件改动。'}
+  }
+  const byPath=new Map()
+  const mergedFiles=[]
+  const allConflicts=[]
+  const problems=[]
+
+  for(let idx=0;idx<workerChangeSets.length;idx++){
+    const list=Array.isArray(workerChangeSets[idx])?workerChangeSets[idx]:[]
+    const curAgent=workerMeta[idx]?.agent||('worker'+(idx+1))
+    for(const c of list){
+      if(!c||typeof c.path!=='string'||typeof c.after!=='string')continue
+      const prevEntry=byPath.get(c.path)
+      if(!prevEntry){
+        byPath.set(c.path,{change:c,agents:[curAgent]})
+        continue
+      }
+      const prev=prevEntry.change
+      const prevAgent=prevEntry.agents[0]
+      if(prev.op!==c.op||(prev.before??null)!==(c.before??null)){
+        const msg='同文件三方合并基线不一致（'+c.path+'），请双方基于同一原始文件返工。'
+        allConflicts.push({path:c.path,agents:[...prevEntry.agents,curAgent],conflicts:[{baseStart:1,baseEnd:1,base:'',left:prev.after.slice(0,400),right:c.after.slice(0,400),reason:'基线或变更类型不一致'}]})
+        problems.push(msg)
+        continue
+      }
+      const res=threeWayMerge(prev.before??null,prev.after,c.after)
+      if(!res.ok){
+        allConflicts.push({path:c.path,agents:[...prevEntry.agents,curAgent],conflicts:res.conflicts})
+        problems.push(formatMergeConflicts(c.path,res.conflicts,prevAgent,curAgent))
+        continue
+      }
+      const merged=res.merged
+      if(!textOk(merged,262144)){
+        const msg='同文件合并后内容无效或超过 256 KiB 上限：'+c.path
+        allConflicts.push({path:c.path,agents:[...prevEntry.agents,curAgent],conflicts:[{baseStart:1,baseEnd:1,base:'',left:'',right:'',reason:msg}]})
+        problems.push(msg)
+        continue
+      }
+      if(prev.op==='modify'&&merged===prev.before){
+        const msg='同文件合并后与原文件无差异，请协调返工：'+c.path
+        allConflicts.push({path:c.path,agents:[...prevEntry.agents,curAgent],conflicts:[{baseStart:1,baseEnd:1,base:'',left:'',right:'',reason:msg}]})
+        problems.push(msg)
+        continue
+      }
+      // Re-run syntax and JSON validation on the 3-way merged file so semantically clashing edits never slip through.
+      if(/\.[cm]?js$/i.test(c.path)){
+        const synErr=checkJsSyntax(merged,c.path,prev.before)
+        if(synErr){
+          const msg='同文件三方合并后 JavaScript 语法检查未通过（'+c.path+'）：'+synErr
+          allConflicts.push({path:c.path,agents:[...prevEntry.agents,curAgent],conflicts:[{baseStart:1,baseEnd:1,base:'',left:prev.after.slice(0,400),right:c.after.slice(0,400),reason:synErr}]})
+          problems.push(msg)
+          continue
+        }
+      }else if(/\.json$/i.test(c.path)){
+        try{JSON.parse(merged)}catch(e){
+          const synErr=(e?.message||'无法解析').slice(0,200)
+          const msg='同文件三方合并后 JSON 格式检查未通过（'+c.path+'）：'+synErr
+          allConflicts.push({path:c.path,agents:[...prevEntry.agents,curAgent],conflicts:[{baseStart:1,baseEnd:1,base:'',left:prev.after.slice(0,400),right:c.after.slice(0,400),reason:synErr}]})
+          problems.push(msg)
+          continue
+        }
+      }
+      const combinedAgents=[...new Set([...prevEntry.agents,curAgent])]
+      const mergedChange={
+        path:c.path,
+        op:prev.op,
+        before:prev.before??null,
+        beforeHash:prev.beforeHash??(typeof prev.before==='string'?hash(prev.before):null),
+        after:merged,
+        afterHash:hash(merged),
+        mergedFrom:combinedAgents
+      }
+      byPath.set(c.path,{change:mergedChange,agents:combinedAgents})
+      mergedFiles.push({path:c.path,agents:combinedAgents,strategy:res.strategy})
+    }
+  }
+
+  if(allConflicts.length){
+    return {ok:false,changes:null,mergedFiles:[],conflicts:allConflicts,problem:problems.join('\n\n')}
+  }
+  const changes=[...byPath.values()].map(v=>v.change)
+  if(changes.length>12){
+    return {ok:false,changes:null,mergedFiles:[],conflicts:[],problem:'合并后的并行文件改动超过 12 个上限。'}
+  }
+  let totalBytes=0
+  for(const c of changes)totalBytes+=Buffer.byteLength(c.after,'utf8')
+  if(totalBytes>524288){
+    return {ok:false,changes:null,mergedFiles:[],conflicts:[],problem:'合并后的并行文件改动总大小超过 512 KiB 上限。'}
+  }
+  return {ok:true,changes,mergedFiles,conflicts:[],problem:''}
 }
 
 export function applySandboxChanges(workDir,changes){

@@ -24,9 +24,17 @@ async function run(reopen){
     const headers={'X-AgentHub':'local','Content-Type':'application/json'}
     assert.equal((await fetch(url+'/api/state')).status,403)
     assert.match(await (await fetch(url)).text(),/AgentHub/)
+    assert.equal((await fetch(url+'/hub100.js')).status,200)
+    const health=await (await fetch(url+'/health')).json()
+    assert.equal(health.version,'1.0.0')
     const state=await (await fetch(url+'/api/state',{headers})).json()
     if(reopen)assert.ok(state.projects.some(p=>p.name==='Windows check'))
     else{
+      const diag=await (await fetch(url+'/api/diagnostics',{headers})).json()
+      assert.equal(diag.version,'1.0.0')
+      assert.ok(Array.isArray(diag.items))
+      const arts=await (await fetch(url+'/api/artifacts?id='+encodeURIComponent(state.project.id),{headers})).json()
+      assert.ok(Array.isArray(arts.artifacts))
       console.log('CLI configuration (not login):',state.available)
       const reply=await fetch(url+'/api/action',{method:'POST',headers,body:JSON.stringify({action:'create',name:'Windows check'})})
       assert.equal(reply.status,200)

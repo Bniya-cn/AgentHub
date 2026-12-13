@@ -1,4 +1,10 @@
 import {diffLines} from './diff.js'
+import {
+ ARTIFACT_KINDS,artifactKindMeta,validateBranchName,formatBytes,
+ sanitizeHtmlForSandbox,classifyArtifactPreview,compareArtifactVersions,
+ summarizeTaskMetrics,normalizeTeamEvents,resolveProjectFramework,extractBranchRecord
+} from './hub100.js'
+const APP_VERSION='1.0.0'
 const $=selector=>document.querySelector(selector)
 const glyphs={
  fold:'M3 5h18v14H3z M9 5v14', check:'m4 12 5 5L20 6', close:'M6 6l12 12M18 6 6 18',plus:'M12 5v14M5 12h14',
@@ -13,7 +19,13 @@ const glyphs={
  copy:'M8 8h12v13H8zM4 16H3V3h12v2',download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',warn:'M12 8v5m0 3v.1M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
  laptop:'M4 4h16v13H4zM2 20h20',back:'M3 10h12a6 6 0 0 1 0 12M3 10l6-6m-6 6 6 6',
  code:'m16 18 6-6-6-6M8 6l-6 6 6 6',terminal:'m4 17 6-6-6-6M12 19h8',
- target:'M12 2v4m0 12v4M2 12h4m12 0h4M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z'
+ target:'M12 2v4m0 12v4M2 12h4m12 0h4M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z',
+ play:'M7 5l12 7-12 7z',
+ package:'M12 3 3 7.5v9L12 21l9-4.5v-9zM3 7.5 12 12l9-4.5M12 12v9',
+ branch:'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9',
+ shield:'M12 3 4 6v6c0 5 3.5 8.5 8 10 4.5-1.5 8-5 8-10V6z',
+ refresh:'M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5',
+ compare:'M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M12 2v20'
 }
 function icon(k,size=16){return '<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="'+glyphs[k]+'"/></svg>'}
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
@@ -30,7 +42,7 @@ function connection(a){
 const charge=r=>r.estimatedUSD!=null?'CLI 估算 $'+r.estimatedUSD.toFixed(5)+'，非实扣':'未提供费用'
 const when=ms=>new Date(ms).toDateString()===new Date().toDateString()?time(ms):new Date(ms).toLocaleDateString('zh-CN')+' '+time(ms)
 const statuses={waiting:'待回填',queued:'排队中',running:'进行中',done:'已完成',failed:'未完成',stopped:'已停止',approval:'待确认',returned:'已退回',rejected:'已拒绝',interrupted:'已中断'}
-const modes={team:['工作群','按项目分工协作，可临时换人','group'],visual:['点选预览','内嵌预览点选元素，一句话自动分工修改并页面验收','target'],autonomous:['自主开发','自主探索改多文件，隔离跑测试与复核，审批后整批写回','terminal'],engineering:['工程改动','隔离修改已关联工程文件，复核并审批后写回','code'],image:['Codex 生图','生成一张图片，发送前确认','layers'],chat:['单独对话','只让点名的成员回答','bubble'],relay:['接力协作','负责人分工，队友复核，负责人修订','relay'],parallel:['并行评审','同时独立分析，再由负责人汇总','split'],write:['修改文件','先复核，再提交文件草稿供你确认','edit']}
+const modes={team:['工作群','按项目分工协作，可临时换人','group'],visual:['点选预览','支持静态 / Vite (React/Vue/Svelte) / Next 内嵌预览，点选修改并验收','target'],autonomous:['自主开发','自主探索改多文件，隔离跑测试与复核，审批后整批写回','terminal'],engineering:['工程改动','隔离修改已关联工程文件，复核并审批后写回','code'],image:['Codex 生图','生成一张图片，发送前确认','layers'],chat:['单独对话','只让点名的成员回答','bubble'],relay:['接力协作','负责人分工，队友复核，负责人修订','relay'],parallel:['并行评审','同时独立分析，再由负责人汇总','split'],write:['修改文件','先复核，再提交文件草稿供你确认','edit']}
 const hello='活动允许在截止的最后一秒报名，20:00:00 当秒有效。请检查当前规则，列出截止前、截止时、截止后一秒三种预期，再给出修正方案。'
 const time=ms=>new Date(ms).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
 const elapsed=ms=>Math.max(0,ms/1000).toFixed(1)+' 秒'
@@ -65,11 +77,94 @@ const pluginCategoryOrder=[
  {id:'modeling',label:'3D 建模',hint:'codex-blender-art-engineer、codex-blender-geometry-specialist、codex-blender-lookdev-specialist、codex-blender-modeler'}
 ]
 const visualSessions=new Map()
-let pluginCategory='all',pendingVisualSend=null
+const pluginExecDrafts=new Map()
+const branchRecords=new Map()
+const artifactTextCache=new Map()
+const artifactTextPending=new Set()
+const dismissedArtifactJobs=new Set()
+let pluginCategory='all',pendingVisualSend=null,activeModalKind=''
+let diagCache=null,diagLoading=false,diagDismissed=false
+let updateState={checking:false,result:null}
+const artifactView={projectId:'',mode:'browse',kind:'all',selectedId:'',selectedFile:'',fileForId:'',htmlMode:'sandbox',compareBase:'',compareNext:'',compareFile:'',comparePair:'',loadingFile:false,error:''}
+// Reset Artifact Center selection state on project change (and optionally category filter).
+function resetArtifactSelection(resetFilter=false){
+ if(resetFilter)artifactView.kind='all'
+ artifactView.selectedId=''
+ artifactView.selectedFile=''
+ artifactView.fileForId=''
+ artifactView.htmlMode='sandbox'
+ artifactView.compareBase=''
+ artifactView.compareNext=''
+ artifactView.compareFile=''
+ artifactView.comparePair=''
+}
+// Pick default artifact file: valid backend previewFile first, then preview image, then first file.
+function resolveDefaultArtifactFile(art){
+ const files=Array.isArray(art?.files)?art.files:[]
+ if(!files.length)return ''
+ const hinted=typeof art?.previewFile==='string'?art.previewFile.trim():''
+ if(hinted&&files.some(f=>f?.name===hinted))return hinted
+ const imgs=files.filter(f=>classifyArtifactPreview(f)==='safe-img')
+ if(imgs.length){
+  const preferred=imgs.find(f=>/(?:^|[/_-])(preview|cover|poster|thumb|thumbnail|slide|render|view)(?:[._-]|$)/i.test(String(f.name||'')))
+  return (preferred||imgs[0]).name
+ }
+ return files[0]?.name||''
+}
+// Describe actual visual preview execution truthfully (Vite runs a temporary build, not a dev server).
+function visualFrameworkToolDesc(fw){
+ if(!fw||fw.kind==='static')return '独立静态预览服务'
+ if(fw.isNext||fw.kind==='next')return 'Next.js 临时构建并本地提供（非开发服务）'
+ if(String(fw.kind||'').startsWith('vite'))return fw.label+' 临时构建并静态提供（非开发服务）'
+ return fw.toolLabel||'受信任本地构建与预览'
+}
+function pageEvidenceTargetLabel(target){
+ if(target==='web')return '页面预览'
+ if(target==='vue')return 'Vue'
+ if(target==='react')return 'React'
+ if(target==='vite-react')return 'Vite · React'
+ if(target==='vite-vue')return 'Vite · Vue'
+ if(target==='vite-svelte')return 'Vite · Svelte'
+ if(target==='next')return 'Next.js'
+ return String(target||'页面')
+}
+function pluginExecState(pid=project?.id){
+ const key=pid||'default'
+ if(!pluginExecDrafts.has(key)){
+  const firstAvail=members.find(m=>state?.available?.[m])||'codex'
+  pluginExecDrafts.set(key,{kind:'pptx',agent:firstAvail,prompt:'',submitting:false,error:''})
+ }
+ return pluginExecDrafts.get(key)
+}
+function projectArtifacts(){
+ return Array.isArray(state?.artifacts)?[...state.artifacts].sort((a,b)=>((b.createdAt||0)-(a.createdAt||0))||((b.version||0)-(a.version||0))||String(b.id||'').localeCompare(String(a.id||''))):[]
+}
+function projectArtifactJobs(){
+ return Array.isArray(state?.artifactJobs)?state.artifactJobs:[]
+}
+function artifactFileURL(artifactId,fileName,download=false){
+ const params=new URLSearchParams({id:project.id,artifact:artifactId,file:fileName})
+ if(download)params.set('download','1')
+ return '/api/artifacts/file?'+params.toString()
+}
+async function fetchArtifactText(artifactId,fileName){
+ const key=project.id+':'+artifactId+':'+fileName
+ if(artifactTextCache.has(key))return artifactTextCache.get(key)
+ const res=await fetch(artifactFileURL(artifactId,fileName),{headers:{'X-AgentHub':'local'}})
+ if(!res.ok){
+  let msg='无法读取成果文件'
+  try{msg=(await res.json()).error||msg}catch{}
+  throw Error(msg)
+ }
+ const txt=await res.text()
+ if(artifactTextCache.size>40)artifactTextCache.clear()
+ artifactTextCache.set(key,txt)
+ return txt
+}
 function visualState(pid=project?.id){
- if(!pid)return {open:false,entry:'index.html',preview:null,pick:null,prompt:'',lead:'antigravity',peer:'cursor',collapsed:false,starting:false,submitting:false,error:''}
+ if(!pid)return {open:false,entry:'index.html',entryTouched:false,trustedConfirm:false,preview:null,pick:null,prompt:'',lead:'antigravity',peer:'cursor',collapsed:false,starting:false,submitting:false,error:''}
  if(!visualSessions.has(pid)){
-  visualSessions.set(pid,{open:false,entry:'index.html',preview:null,pick:null,prompt:'',lead:'antigravity',peer:'cursor',collapsed:false,starting:false,submitting:false,error:''})
+  visualSessions.set(pid,{open:false,entry:'index.html',entryTouched:false,trustedConfirm:false,preview:null,pick:null,prompt:'',lead:'antigravity',peer:'cursor',collapsed:false,starting:false,submitting:false,error:''})
  }
  return visualSessions.get(pid)
 }
@@ -83,7 +178,13 @@ function validVisualPreview(raw){
  if(parsed.origin!==p.origin)return null
  // Embedded visual preview must run on an independent loopback origin distinct from AgentHub.
  if(parsed.origin===window.location.origin)return null
- return {url:parsed.href,origin:parsed.origin,nonce:p.nonce.trim()}
+ return {
+  url:parsed.href,
+  origin:parsed.origin,
+  nonce:p.nonce.trim(),
+  entry:typeof p.entry==='string'?p.entry:'',
+  framework:typeof p.framework==='string'?p.framework:''
+ }
 }
 const autoTests=new Map()
 let catalogLoading='',wsCheckBusy=false,lastWsCheck=null
@@ -207,14 +308,24 @@ function renderPluginPopover(focusName=''){
   ?project.pluginStatus.categories
   :pluginCategoryOrder.map(c=>({id:c.id,label:c.label,count:list.filter(x=>x.category===c.id).length}))
  if(pluginCategory!=='all'&&!categories.some(c=>c.id===pluginCategory))pluginCategory='all'
+ const runningJob=projectArtifactJobs().find(j=>j.status==='running')
+ const failedJob=!runningJob?projectArtifactJobs().find(j=>j.status==='failed'||j.status==='cancelled'):null
  const header=`<div class="pluginPopHead">
   <div class="pluginModeTabs" role="group" aria-label="本条消息插件模式">
    ${act('setPluginMode','按意图自动匹配插件','自动',ps.mode==='auto'?'picked':'','auto')}
    ${act('setPluginMode','手动多选本条消息使用的插件','手动'+(ps.skills.length?' ('+ps.skills.length+')':''),ps.mode==='manual'?'picked':'','manual')}
    ${act('setPluginMode','本条消息不使用插件','本次不用',ps.mode==='none'?'picked':'','none')}
   </div>
-  ${act('closePopover','完成并关闭插件面板','完成','textbtn')}
+  <div class="pluginPopActions">
+   ${act('openPluginExec','执行可产出成果的插件（PPT / 产品 / 策划 / 视频 / 3D 模型 / 图片）',icon('play',12)+'执行插件','pluginExecBtn')}
+   ${act('closePopover','完成并关闭插件面板','完成','textbtn')}
+  </div>
  </div>`
+ const jobStrip=runningJob
+  ?`<div class="pluginJobStrip running"><span>正在执行「${esc(artifactKindMeta(runningJob.kind).shortLabel)}」· ${esc(names[runningJob.agent]||runningJob.agent)} · <span data-start="${runningJob.startedAt}">${Math.max(0,Math.floor((Date.now()-runningJob.startedAt)/1000))} 秒</span></span>${act('openPluginExec','查看插件执行进度','进度','textbtn')}${act('cancelArtifactJob','取消本次插件执行','取消','textbtn danger',runningJob.jobId)}</div>`
+  :failedJob
+  ?`<div class="pluginJobStrip failed"><span>上次「${esc(artifactKindMeta(failedJob.kind).shortLabel)}」${failedJob.status==='cancelled'?'已取消':'执行失败'}</span>${act('recoverArtifactJob','恢复参数并重试','恢复重试','textbtn',failedJob.jobId)}</div>`
+  :''
  const catTabs=`<div class="pluginCatTabs" role="tablist" aria-label="插件分类">
   <button type="button" role="tab" aria-selected="${pluginCategory==='all'}" class="${pluginCategory==='all'?'picked':''}" data-action="setPluginCat" data-id="all">全部 (${list.length})</button>
   ${categories.map(c=>{
@@ -239,8 +350,8 @@ function renderPluginPopover(focusName=''){
    ?filtered.map(item=>pluginRowHtml(item,ps,refSkills)).join('')
    :`<div class="libHint">当前本机 ~/.codex/skills 中暂未安装「${esc(meta?.label||pluginCategory)}」分类的白名单技能${meta?.hint?'（优先识别：'+esc(meta.hint)+'）':''}。</div>`
  }
- const foot=`<div class="pluginPopFoot"><span>${ps.mode==='none'?'本条消息将不注入任何自动或手选插件':ps.mode==='manual'?'已多选 '+ps.skills.length+' / 6 项（只读指南，绝不自动付费生成或外发）':'按意图自动匹配分类只读指南，不自动付费生成或外发'}</span>${act('showPlugins','查看项目默认插件与能力','能力状态','textbtn')}</div>`
- box.innerHTML=`<div class="pluginPop">${header}${catTabs}<div class="pluginPopList">${rows}</div>${foot}</div>`
+ const foot=`<div class="pluginPopFoot"><span>${ps.mode==='none'?'本条消息将不注入任何自动或手选插件':ps.mode==='manual'?'已多选 '+ps.skills.length+' / 6 项（只读指南）':'按意图自动匹配只读指南；如需直接生成成果请点上方「执行插件」'}</span><span class="pluginFootLinks">${act('openArtifacts','打开成果中心','成果中心','textbtn')}${act('showPlugins','查看项目默认插件与能力','能力状态','textbtn')}</span></div>`
+ box.innerHTML=`<div class="pluginPop">${header}${jobStrip}${catTabs}<div class="pluginPopList">${rows}</div>${foot}</div>`
  if(focusName){
   box.querySelector('[data-action=togglePluginItem][data-id="'+CSS.escape(focusName)+'"]')?.focus()
  }
@@ -354,10 +465,18 @@ async function refresh(force=false,id=project?.id||''){
     localStorage.setItem('agenthub.teamOpened',data.team.projectId)
     if(data.project.id!==data.team.projectId)return refresh(true,data.team.projectId)
   }
+  const prevProjectId=project?.id||''
   state=data;project=data.project;rev=data.rev
+  if(prevProjectId&&prevProjectId!==project.id){
+   artifactTextCache.clear()
+   resetArtifactSelection(true)
+  }
+  artifactView.projectId=project.id
   localStorage.setItem('agenthub.activeProject',project.id)
   draw(force)
   if(dialog.open&&$('#teamRuns')&&state.team)showTeam()
+  if(dialog.open&&activeModalKind==='artifacts'&&!document.activeElement?.closest?.('#dialog select, #dialog input, #dialog textarea'))showArtifactsModal()
+  if(dialog.open&&activeModalKind==='pluginExec'&&!document.activeElement?.closest?.('#dialog input, #dialog textarea, #dialog select'))showPluginExecuteModal()
   const log=dialog.open&&dialog.querySelector('[data-run-log]')
   if(log&&runBy(log.dataset.runLog))showLog(runBy(log.dataset.runLog))
  }catch(e){
@@ -371,7 +490,10 @@ function navigation(){
  const teamGroup=state.team?.projectId===project.id
  const pending=project.tasks.filter(t=>t.status==='approval').length
  const active=tasks().filter(t=>['queued','running'].includes(t.status)).length
- $('#navigation').innerHTML=`
+  const activeArtJob=projectArtifactJobs().find(j=>j.status==='running')
+  const artCount=projectArtifacts().length
+  const diagWarn=state.diagnosticsSummary?.status==='needs_attention'
+  $('#navigation').innerHTML=`
  <div class="workspace">${act('projects','切换项目',icon('folder',18)+'<strong>'+esc(project.name)+'</strong>'+icon('down',14),'workspaceBtn')}${act('new','创建新项目',icon('plus',17),'addProject')}</div>
  ${act('all','全部任务',icon('layers',18)+'全部任务<span class="count">'+project.tasks.length+'</span>','nav')}
  ${act('inbox','待我确认',icon('inbox',18)+'待我确认'+(pending?'<span class="count gold">'+pending+'</span>':''),'nav')}
@@ -384,15 +506,17 @@ function navigation(){
  ${state.team?act('team','工程协作记录',icon('layers',16)+'工程协作<span class="count">'+state.team.runs.filter(r=>r.status==='done').length+' / '+state.team.runs.length+'</span>','nav'):''}
  <div class="navlabel">项目工具</div>
  ${act('workspace',project.workspace?'关联工程：'+project.workspace:'关联工程',icon('folder',17)+'<span>关联工程</span><small>'+esc(project.workspace?repoName(project.workspace):'未关联')+'</small>','nav doc wsNav'+(project.workspace?' linked':''))}
- ${act('toggleVisual','打开或收起静态页点选预览',icon('target',17)+'<span>点选预览</span>'+(visualState().preview?'<i class="pulse" title="内嵌预览运行中"></i>':'<small>'+(project.workspace?'可用':'先关联')+'</small>'),'nav doc wsNav'+(visualState().preview?' linked':''))}
+ ${act('toggleVisual','打开或收起点选预览（支持静态 / Vite / Next）',icon('target',17)+'<span>点选预览</span>'+(visualState().preview?'<i class="pulse" title="内嵌预览运行中"></i>':'<small>'+(project.workspace?'可用':'先关联')+'</small>'),'nav doc wsNav'+(visualState().preview?' linked':''))}
  ${project.workspaceInfo&&(project.workspaceInfo.kind==='pnpm-workspace'||project.workspaceInfo.kind==='vitest-project')?act('showWorkspaceTools','工程检查与本地预览',icon('terminal',17)+'<span>检查与预览</span>'+(project.preview?.status==='running'?'<i class="pulse" title="本地预览运行中"></i>':'<small>'+(project.workspaceInfo.vitestReady?'就绪':'缺依赖')+'</small>'),'nav doc wsNav'+(project.preview?.status==='running'?' linked':'')):''}
- ${act('showPlugins','内置自动插件与工作台能力',icon('layers',17)+'<span>自动插件</span><small>'+(project.autoPlugins!==false?'已开启':'已关闭')+'</small>','nav doc wsNav'+(project.autoPlugins!==false?' linked':''))}
+ ${act('openArtifacts','打开成果中心浏览、预览下载与版本比较',icon('package',17)+'<span>成果中心</span>'+(activeArtJob?'<i class="pulse" title="插件正在执行"></i>':artCount?'<span class="count">'+artCount+'</span>':'<small>空</small>'),'nav doc wsNav'+(activeArtJob||artCount?' linked':''))}
+ ${act('showPlugins','内置自动插件、执行插件与工作台能力',icon('layers',17)+'<span>插件与能力</span><small>'+(project.autoPlugins!==false?'已开启':'已关闭')+'</small>','nav doc wsNav'+(project.autoPlugins!==false?' linked':''))}
+ ${act('showDiagnostics','首次使用依赖诊断与手动检查升级',icon('shield',17)+'<span>依赖诊断与升级</span>'+(diagWarn?'<span class="count gold">待查</span>':'<small>就绪</small>'),'nav doc wsNav'+(diagWarn?'':' linked'))}
  ${act('external','外部交接',icon('relay',17)+'外部交接','nav')}
  ${act('openFile','查看项目文件',icon('file',17)+'<span>'+esc(project.file)+'</span>','nav doc')}
  `
- $('#sidefoot').innerHTML=act('info','成员与连接',icon('laptop',19)+'<span>本机工作台<small>AgentHub · 0.9.5</small></span>'+icon('right'),'local')
+ $('#sidefoot').innerHTML=act('info','成员与连接 · 检查升级',icon('laptop',19)+'<span>本机工作台<small>AgentHub · '+APP_VERSION+'</small></span>'+icon('right'),'local')
  const vst=visualState()
- const visualTopBtn=`<button type="button" class="visualTopBtn${vst.preview?' live':''}" data-action="toggleVisual" title="打开静态页面内嵌预览并点选元素修改" aria-pressed="${vst.open&&room==='group'}">${icon('target',15)}<span>点选预览</span>${vst.preview?'<i class="pulse"></i>':''}</button>`
+ const visualTopBtn=`<button type="button" class="visualTopBtn${vst.preview?' live':''}" data-action="toggleVisual" title="打开点选预览（支持静态 / Vite / Next）" aria-pressed="${vst.open&&room==='group'}">${icon('target',15)}<span>点选预览</span>${vst.preview?'<i class="pulse"></i>':''}</button>`
  const modeSwitch=`<div class="modeSwitch" role="group" aria-label="项目使用模式">${act('setUserMode','开发者模式','开发者',isVibe()?'':'picked','developer')}${act('setUserMode','Vibe 爱好者模式','Vibe',isVibe()?'picked':'','vibe')}</div>`
  $('#topbar').innerHTML=act('nav','打开侧栏',icon('menu',21),'icon navtoggle')+
   (room==='group'?`<div class="roomTitle"><b>#</b> ${esc(project.name)}</div><span class="roommeta" title="${esc(project.workspace||'')}">${activeAgents().length} 位参与${project.workspace?' · 工程 '+esc(repoName(project.workspace)):''}</span>`:avatar(room)+'<div class="roomTitle">'+names[room]+'</div><span class="roommeta">'+source[room]+'</span>')+
@@ -409,14 +533,14 @@ function tools(){
  const plugBtn=`<button type="button" title="${plug.mode==='none'?'本条消息不用插件':plugActive?'已手动选择 '+plug.skills.length+' 个插件':'插件：默认自动匹配，点击可分类多选或关闭'}" aria-label="选择本条消息插件" aria-haspopup="true" aria-expanded="${menu==='plugins'}" class="attachTool pluginTool${plugActive?' picked':plug.mode==='none'?' muted':''}" data-action="pluginMenu">${icon('layers',14)}<span>插件</span>${plugActive?'<b class="plugBadge">'+plug.skills.length+'</b>':plug.mode==='none'?'<small>关</small>':''}</button>`
  $('#tools').innerHTML=`${isDM?'<span class="dmhint">仅当前成员可见</span>':
  vibe
-  ?`<div class="vibeEntries" role="group" aria-label="Vibe 工作方式">${act('vibeMode','先聊产品方案与体验，不改原文件','先聊方案',mode==='team'?'picked':'','team')}${act('vibeMode','直接修改并在副本跑验证，确认后再写回','直接做并验证',mode==='autonomous'?'picked':'','autonomous')}${act('vibeMode','打开静态页面点选预览，选中元素后一句话修改并截图验收','点选预览',mode==='visual'||vst.open?'picked':'','visual')}</div>`+
+  ?`<div class="vibeEntries" role="group" aria-label="Vibe 工作方式">${act('vibeMode','先聊产品方案与体验，不改原文件','先聊方案',mode==='team'?'picked':'','team')}${act('vibeMode','直接修改并在副本跑验证，确认后再写回','直接做并验证',mode==='autonomous'?'picked':'','autonomous')}${act('vibeMode','打开点选预览（支持静态 / Vite / Next），选中元素后一句话修改并截图验收','点选预览',mode==='visual'||vst.open?'picked':'','visual')}</div>`+
    (mode==='autonomous'
     ?act('mention','选择开发成员','<b>@</b>'+names[lead]+icon('down',12),'tool')+act('peer','选择复核成员',icon('arrow',14)+names[peer]+icon('down',12),'tool')
     :mode==='visual'
     ?''
     :act('roster','调整参与成员','<span class="teamNames">'+activeAgents().map(avatar).join('')+'</span>成员'+icon('down',12),'tool teamPick'))
   :act('modes','工作方式',icon(modes[mode][2])+modeLabel+icon('down',12),'tool')+
-   act('toggleVisual','打开或收起静态页点选预览',icon('target',14)+'点选预览','tool visualEntryBtn'+(vst.open?' picked':''))+
+   act('toggleVisual','打开或收起点选预览（支持静态 / Vite / Next）',icon('target',14)+'点选预览','tool visualEntryBtn'+(vst.open?' picked':''))+
    (mode==='team'?act('roster','本次分工','<span class="teamNames">'+activeAgents().map(avatar).join('')+'</span>'+(onceTeams.has(project.id)?'临时分工':'分工')+icon('down',12),'tool teamPick'):mode==='image'?'':act('mention',mode==='engineering'||mode==='autonomous'||mode==='visual'?'开发成员':'点名成员','<b>@</b>'+names[lead]+icon('down',12),'tool'))+
    (['chat','team','image'].includes(mode)?'':act('peer','选择复核人',icon(mode==='parallel'?'split':'arrow',14)+names[peer]+icon('down',12),'tool'))}
  <div class="spacer"></div>${plugBtn}${vibe?'':act('skillMenu','引用 Skill','/ Skill','attachTool')}${act('fileMenu',mode==='engineering'&&!isDM?'选择工程文件':'引用文件','@ 文件','attachTool')}<button class="send" aria-label="发送" type="submit">${icon('send',20)}</button>`
@@ -424,7 +548,7 @@ function tools(){
  if(!isDM&&mode==='visual'){
   if(!project.workspace)ctx+=`<div class="engBar warn">${icon('folder',14)}<span>请先绑定本机 Git 根目录后再启动点选预览</span>${act('workspace','去关联工程','关联工程','textbtn')}</div>`
   else if(vst.pick)ctx+=`<div class="engBar ready">${icon('target',14)}<span>已选元素：<code>&lt;${esc(vst.pick.tag||'el')}&gt;</code> <code>${esc(vst.pick.selector)}</code>${vst.pick.text?' · '+esc(vst.pick.text.slice(0,40)):''}<small> · ${esc(vst.pick.entry||vst.entry)}</small></span>${act('toggleVisual','打开点选预览','预览面板','textbtn')}${act('clearVisualPick','清除已选元素','重选','textbtn')}</div>`
-  else ctx+=`<div class="engBar">${icon('target',14)}<span>${vst.preview?'内嵌预览运行中：请先点击画布右下角「点选元素」，再点击目标元素':'点击「点选预览」启动静态 HTML 预览，先按画布右下角「点选元素」再点目标'}</span>${act('toggleVisual','打开点选预览',vst.open?'定位画布':'打开预览','textbtn')}</div>`
+  else ctx+=`<div class="engBar">${icon('target',14)}<span>${vst.preview?'内嵌预览运行中：请先点击画布右下角「点选元素」，再点击目标元素':'点击「点选预览」启动静态 / Vite / Next 预览，先按画布右下角「点选元素」再点目标'}</span>${act('toggleVisual','打开点选预览',vst.open?'定位画布':'打开预览','textbtn')}</div>`
  }
  if(!isDM&&mode==='autonomous'){
   if(!project.workspace)ctx+=`<div class="engBar warn">${icon('folder',14)}<span>请先绑定本机 Git 根目录后再启动${vibe?'直接做并验证':'自主开发'}</span>${act('workspace','去关联工程','关联工程','textbtn')}</div>`
@@ -462,7 +586,7 @@ function tools(){
  if(ref)ctx+=`<div class="reference">${icon('back')}<span>${ref.label} · ${esc(ref.text.slice(0,70))}</span>${act('cancelRef','取消引用',icon('close'),'icon')}</div>`
  $('#context').innerHTML=ctx
  const autoRunnerDesc=selectedAutoTests().runner==='pnpm-vitest'?'临时副本运行 Vitest'+(selectedAutoTests().checks.typecheck?'/Typecheck':'')+(selectedAutoTests().checks.build?'/Build':''):'隔离执行 node --test'
- $('#caption').textContent=isDM?'私聊使用独立会话 · Shift + Enter 换行':vibe?(mode==='visual'?'点选预览：在独立本机预览中点选元素，输入一句话自动分工修改并截图验收，确认后再写回':mode==='autonomous'?'直接做并验证：在临时副本修改并跑完验证，你确认后再写回原工程':'先聊方案：先对齐产品目标、页面板块和体验方案，不修改原文件'):mode==='visual'?'点选预览：独立 origin 本机预览点选元素 → 自动分工与意见 → 副本修改与 Ego 截图验收 → 审批写回':mode==='team'?names[roster().lead]+' 主持 · '+(roster().strategy==='auto'?'按需邀请成员':'全员参与')+(roster().draft?' · 提交文件草稿':' · 直接在群里回复'):mode==='autonomous'?names[a]+' 自主探索改多文件 → '+autoRunnerDesc+' → '+names[peer]+' 复核（最多返工 2 次）→ 审批后整批写回':mode==='engineering'?names[a]+' 隔离修改 → 自动检查与 '+names[peer]+' 复核 → 你审批后写回原文件':mode==='image'?'使用 Codex 的生图额度 · 发送前确认':mode==='write'?'修改只生成草稿，经你确认后写入 · Shift + Enter 换行':mode==='parallel'?'两位成员独立评审同一版本 · '+names[a]+' 汇总':mode==='relay'?names[a]+' 分工 → '+names[peer]+' 复核 → '+names[a]+' 修订':'仅点名成员回复 · Shift + Enter 换行'
+ $('#caption').textContent=isDM?'私聊使用独立会话 · Shift + Enter 换行':vibe?(mode==='visual'?'点选预览（支持静态 / Vite / Next）：在独立本机预览中点选元素，输入一句话自动分工修改并截图验收，确认后再写回':mode==='autonomous'?'直接做并验证：在临时副本修改并跑完验证，你确认后再写回原工程':'先聊方案：先对齐产品目标、页面板块和体验方案，不修改原文件'):mode==='visual'?'点选预览（静态 / Vite / Next）：独立 origin 本机预览点选元素 → 自动分工与意见 → 副本修改与 Ego 截图验收 → 审批写回':mode==='team'?names[roster().lead]+' 主持 · '+(roster().strategy==='auto'?'按需邀请成员':'全员参与')+(roster().draft?' · 提交文件草稿':' · 直接在群里回复'):mode==='autonomous'?names[a]+' 自主探索改多文件 → '+autoRunnerDesc+' → '+names[peer]+' 复核（最多返工 2 次）→ 审批后整批写回':mode==='engineering'?names[a]+' 隔离修改 → 自动检查与 '+names[peer]+' 复核 → 你审批后写回原文件':mode==='image'?'使用 Codex 的生图额度 · 发送前确认':mode==='write'?'修改只生成草稿，经你确认后写入 · Shift + Enter 换行':mode==='parallel'?'两位成员独立评审同一版本 · '+names[a]+' 汇总':mode==='relay'?names[a]+' 分工 → '+names[peer]+' 复核 → '+names[a]+' 修订':'仅点名成员回复 · Shift + Enter 换行'
  const plugChips=plug.mode==='none'
   ?'<span class="chip pluginChip mutedChip"><span class="chipName">本次不用插件</span>'+act('resetPluginMode','恢复自动匹配插件',icon('close',13),'drop','')+'</span>'
   :plug.mode==='manual'?plug.skills.map(name=>'<span class="chip pluginChip"><span class="chipName" title="'+esc(name)+'">插件 · '+esc(pluginLabelOf(name))+'</span>'+act('dropPlugin','取消插件 '+name,icon('close',13),'drop',name)+'</span>').join(''):''
@@ -492,6 +616,54 @@ function rich(s){
 function inline(s){
  return esc(s).replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>').replace(/`([^`\n]+)`/g,'<code>$1</code>')
 }
+function branchActions(t){
+ const eligible=(isAutoLike(t)||Boolean(t.engineering))&&t.status==='done'&&Boolean(t.written||t.autonomous?.written)&&!Boolean(t.undone||t.autonomous?.undone)
+ if(!eligible)return ''
+ const br=extractBranchRecord(t,branchRecords,project?.id)
+ if(br&&!br.rolledBack){
+  return act('openRollbackBranch','显式确认回退已提交的本地分支',icon('back',14)+'回退本地分支','minor danger',t.id)
+ }
+ return act('openPublishBranch','显式确认对已审批成果新建本地分支提交',icon('branch',14)+'新建本地分支提交','minor',t.id)
+}
+function renderBranchBar(t){
+ const br=extractBranchRecord(t,branchRecords,project?.id)
+ if(!br)return ''
+ if(br.rolledBack){
+  return `<div class="branchStatusBar rolledBack">${icon('branch',13)}<span>已回退本地分支：<code>${esc(br.branch)}</code>${br.rolledBackAt?' · '+when(br.rolledBackAt):''}</span></div>`
+ }
+ return `<div class="branchStatusBar active">${icon('branch',13)}<span>已提交本地分支：<code>${esc(br.branch)}</code>${br.commit?' · <code>'+esc(br.commit.slice(0,10))+'</code>':''}${br.at?' · '+when(br.at):''}（仅本地，未推送远端）</span></div>`
+}
+function renderTeamEvents(t,vibe,compact=false){
+ const events=normalizeTeamEvents(t?.teamEvents)
+ if(!events.length)return ''
+ const live=['queued','running'].includes(t.status)
+ const rows=events.map(ev=>{
+  const who=names[ev.agent]?`<span class="evAgent">${avatar(ev.agent)}<b>${esc(names[ev.agent])}</b></span>`:ev.agent?`<span class="evAgent"><b>${esc(ev.agent)}</b></span>`:'<span class="evAgent"><b>工作台</b></span>'
+  const ts=ev.at?new Date(ev.at).toLocaleTimeString('zh-CN',{hour12:false}):'--:--:--'
+  return `<li class="teamEvRow"><time>${esc(ts)}</time>${who}<span class="evKindTag ${esc(ev.kind)}">${esc(ev.kindLabel)}</span><span class="evMsg">${esc(ev.message)}</span></li>`
+ }).join('')
+ const list=`<ol class="teamEvList">${rows}</ol>`
+ if(compact)return `<details class="assigned teamEventsFold"${live||events.length<=4?' open':''}><summary>团队事件（${events.length} 条）</summary>${list}</details>`
+ if(vibe||(!live&&events.length>4)){
+  return `<details class="techFold teamEventsCard"${live?' open':''}><summary>团队协作事件（${events.length} 条）</summary>${list}</details>`
+ }
+ return `<div class="teamEventsCard"><div class="teamEventsHead">${icon('group',13)}<strong>团队协作事件</strong><span>${events.length} 条</span></div>${list}</div>`
+}
+function renderTaskMetrics(t){
+ if(!t||t.mode==='external')return ''
+ const m=summarizeTaskMetrics(t)
+ if(!m.runCount&&m.durationMs==null)return ''
+ const durHtml=m.running&&Number.isFinite(t.start)
+  ?`<span data-start="${t.start}">${Math.max(0,Math.floor((Date.now()-t.start)/1000))} 秒</span>`
+  :m.durationMs!=null?esc(elapsed(m.durationMs)):'--'
+ const parts=[
+  `<span>${icon('clock',12)}耗时 ${durHtml}</span>`,
+  m.runCount?`<span>${m.runCount} 次调用</span>`:'',
+  m.hasTokens?`<span title="输入 ${m.inputTokens.toLocaleString()} / 输出 ${m.outputTokens.toLocaleString()}${m.cacheTokens?' / 缓存 '+m.cacheTokens.toLocaleString():''}">${m.totalTokens.toLocaleString()} tokens</span>`:'',
+  `<span>${m.hasCost?'估算 $'+m.estimatedUSD.toFixed(5)+'（非实扣）':'未报告费用'}</span>`
+ ].filter(Boolean)
+ return `<div class="taskMetrics">${parts.join('<i class="metricSep" aria-hidden="true">·</i>')}</div>`
+}
 function actions(t){
  const a=(name,label,glyph='',cls='minor')=>act(name,label,(glyph?icon(glyph,14):'')+label,cls,t.id)
  if(t.imported)return a('continueGroup','接着讨论','relay')
@@ -502,17 +674,19 @@ function actions(t){
  if(isAutoLike(t)){
   const hasSaved=Boolean(t.autonomous?.changes?.length||t.autonomous?.lastCandidate?.changes?.length)
   const view=hasSaved?a('review',t.autonomous?.changes?.length?'查看整批差异':'查看保留候选','file'):''
+  const branchBtn=branchActions(t)
   const undo=t.status==='done'&&t.autonomous?.written&&!t.autonomous.undone?a('confirmUndo','撤回整批写回','back','minor danger'):''
   const again=['failed','stopped','interrupted'].includes(t.status)
    ?(t.autonomous?.lastCandidate?.changes?.length?a('revise','基于保留候选返工','back','primary')+a('retry','重新派发','back'):a('retry','重新派发','back'))
    :a('revise','返工','back')
-  return view+undo+again+(t.runs.some(r=>r.answer)?a('continueGroup','接着做','group'):'')
+  return view+branchBtn+undo+again+(t.runs.some(r=>r.answer)?a('continueGroup','接着做','group'):'')
  }
  if(t.engineering){
   const view=t.draft?a('review','查看变更','file'):''
+  const branchBtn=branchActions(t)
   const undo=t.status==='done'&&t.written&&!t.undone?a('confirmUndo','撤回写回','back','minor danger'):''
   const again=['failed','stopped','interrupted'].includes(t.status)?a('retry','重新派发','back'):a('revise','返工','back')
-  return view+undo+again+(t.runs.some(r=>r.answer)?a('continueGroup','接着做','group'):'')
+  return view+branchBtn+undo+again+(t.runs.some(r=>r.answer)?a('continueGroup','接着做','group'):'')
  }
  return (t.runs.some(r=>r.answer)?a('continueGroup','接着做','group'):'')+(['failed','stopped','interrupted'].includes(t.status)?a('retry','重新派发','back'):a('revise','返工','back'))+(t.runs.some(r=>r.answer)?a('handoff','交给队友','relay'):'')
 }
@@ -521,7 +695,7 @@ function actions(t){
 function renderPageEvidence(t,pv){
  if(!pv)return ''
  const rows=(pv.results||[]).map(r=>{
-  const fw=r.target==='web'?'静态页面':r.target==='vue'?'Vue':r.target==='react'?'React':String(r.target||'页面')
+  const fw=pageEvidenceTargetLabel(r.target)
   let obs=''
   if(r.observed?.initial!=null){
    obs=`字号轨迹 ${r.observed.initial}→${r.observed.afterUp1}→${r.observed.afterUp2}→${r.observed.afterDown}→${r.observed.afterReset}（期望步长 ${r.observed.expectedStep}）`
@@ -591,10 +765,11 @@ function renderVisualDock(){
  if(!dock.querySelector('.visualShell')){
   dock.innerHTML=`<div class="visualShell">
    <div class="visualHead" id="visualHead"></div>
+   <div id="visualNotice"></div>
    <div class="visualBody" id="visualBody">
     <div class="visualCanvasWrap">
      <div class="visualFrameWrap" id="visualFrameWrap" hidden>
-      <iframe id="visualFrame" class="visualFrame" title="静态页面点选预览" sandbox="allow-scripts allow-forms allow-same-origin" referrerpolicy="no-referrer"></iframe>
+      <iframe id="visualFrame" class="visualFrame" title="页面点选预览" sandbox="allow-scripts allow-forms allow-same-origin" referrerpolicy="no-referrer"></iframe>
      </div>
      <div class="visualEmpty" id="visualEmpty"></div>
     </div>
@@ -610,6 +785,10 @@ function renderVisualDock(){
   </div>`
  }
  if(project.workspace&&library?.id!==project.id)ensureCatalog()
+ const fw=resolveProjectFramework(project,library)
+ if(!st.entryTouched){
+  st.entry=fw.isNext?'':(fw.defaultEntry||'index.html')
+ }
  const htmlFiles=(library?.id===project.id?library.files||[]:[]).filter(f=>/\.html?$/i.test(f)).slice(0,40)
  const dl=$('#visualHtmlList')
  if(dl){
@@ -621,14 +800,24 @@ function renderVisualDock(){
  const entryFocused=activeEl?.id==='visualEntryInput'
  if(!entryFocused){
   const urlLink=st.preview?.url?`<a class="visualLink" href="${esc(st.preview.url)}" target="_blank" rel="noopener noreferrer" title="在独立本机预览地址打开">${icon('laptop',12)}${esc(st.preview.url)}</a>`:''
-  head.innerHTML=`<span class="visualTitle">${icon('target',15)}点选预览${project.workspace?' · '+esc(repoName(project.workspace)):''}</span>
+  const fwTag=project.workspace?`<span class="fwBadge${fw.needsTrustedTools?' framework':''}">${esc(fw.label)}${fw.autoEntry?' · 自动识别':''}</span>`:''
+  head.innerHTML=`<span class="visualTitle">${icon('target',15)}点选预览${project.workspace?' · '+esc(repoName(project.workspace)):''}</span>${fwTag}
    ${project.workspace
-    ?`<div class="visualEntryWrap"><input id="visualEntryInput" type="text" list="visualHtmlList" value="${esc(st.entry)}" placeholder="index.html" autocomplete="off" spellcheck="false" aria-label="静态 HTML 相对路径"><button type="button" class="primary" data-action="startVisual"${st.starting?' disabled':''}>${st.starting?'启动中…':st.preview?'重启预览':'启动内嵌预览'}</button></div>`+
+    ?`<div class="visualEntryWrap"><input id="visualEntryInput" type="text" list="visualHtmlList" value="${esc(st.entry)}" placeholder="${esc(fw.isNext?'Next.js 自动识别（可留空或填路由如 /）':'index.html')}" autocomplete="off" spellcheck="false" aria-label="${esc(fw.isNext?'Next.js 路由或自动识别入口':'页面入口相对路径')}"><button type="button" class="primary" data-action="startVisual"${st.starting?' disabled':''}>${st.starting?(fw.needsTrustedTools?'构建并启动中…':'启动中…'):st.preview?'重启预览':'启动内嵌预览'}</button></div>`+
      urlLink+
-     (st.preview?act('stopVisual','停止静态内嵌预览','停止预览','minor danger'):'')+
+     (st.preview?act('stopVisual','停止内嵌预览','停止预览','minor danger'):'')+
      act('toggleVisualCanvas',st.collapsed?'展开预览画布':'收起预览画布',st.collapsed?'展开画布':'收起画布','minor')
-    :`<span class="quiet" style="margin:0">请先绑定本机 Git 根目录后再启动静态 HTML 预览</span>`+act('workspace','去关联工程','关联工程','primary')}
+    :`<span class="quiet" style="margin:0">请先绑定本机 Git 根目录后再启动点选预览</span>`+act('workspace','去关联工程','关联工程','primary')}
    <div class="spacer"></div>${act('closeVisual','关闭点选预览面板',icon('close',16),'icon')}`
+ }
+ const noticeBox=$('#visualNotice')
+ if(noticeBox){
+  const toolDesc=visualFrameworkToolDesc(fw)
+  noticeBox.innerHTML=project.workspace
+   ?(fw.needsTrustedTools
+    ?`<div class="engBar warn visualTrustBar">${icon('shield',14)}<span>检测到 <strong>${esc(fw.label)}</strong> 工程：启动点选预览将在临时副本中执行受信任工程工具（${esc(toolDesc)}，复用已安装依赖，仅监听 <code>127.0.0.1</code>，不改原工程）。</span><label class="autoCheck"><input type="checkbox" id="visualTrustedConfirm" ${st.trustedConfirm?'checked':''}>确认执行受信任工程工具</label></div>`
+    :`<div class="engBar visualTrustBar">${icon('target',14)}<span>支持静态 HTML（默认 <code>index.html</code>）、Vite（React / Vue / Svelte，临时构建非开发服务）与 Next.js（自动识别）。框架工程启动时会在临时副本执行受信任工程工具，仅监听 <code>127.0.0.1</code>。</span></div>`)
+   :''
  }
  const body=$('#visualBody')
  body.classList.toggle('collapsed',Boolean(st.collapsed))
@@ -642,8 +831,13 @@ function renderVisualDock(){
  }else{
   frameWrap.hidden=true;emptyBox.hidden=false
   if(frame.dataset.loadedUrl){delete frame.dataset.loadedUrl;frame.src='about:blank'}
+  const emptyHint=fw.isNext
+   ?'已自动识别 Next.js 工程（可留空自动识别入口或填写路由），勾选上方确认后点击「启动内嵌预览」；将在临时副本执行 Next.js 临时构建并本地提供（非开发服务，仅监听 <code>127.0.0.1</code>）。'
+   :String(fw.kind||'').startsWith('vite')
+   ?`已识别 ${esc(fw.label)} 工程（默认入口 <code>index.html</code>），勾选上方确认后点击「启动内嵌预览」；将在临时副本执行 Vite 临时构建并静态提供（非开发服务，仅监听 <code>127.0.0.1</code>）。`
+   :'填写入口路径（默认 <code>index.html</code>；支持静态 / Vite / Next，Vite 执行临时构建非开发服务），点击「启动内嵌预览」。'
   emptyBox.innerHTML=project.workspace
-   ?`${icon('target',24)}<strong>准备启动独立本机预览</strong><span>填写 Git 根目录下的静态 HTML 路径（默认 <code>index.html</code>），点击「启动内嵌预览」。启动后先按画布右下角「点选元素」开启选区，再点击目标元素，所有消息均校验 <code>origin</code> 与 <code>nonce</code>。</span>`
+   ?`${icon('target',24)}<strong>准备启动独立本机点选预览（${esc(fw.label)}）</strong><span>${emptyHint}启动后先按画布右下角「点选元素」开启选区，再点击目标元素，所有消息均校验 <code>origin</code> 与 <code>nonce</code>。</span>`
    :`${icon('folder',24)}<strong>尚未关联本机 Git 工程</strong><span>请先点击上方「关联工程」选择包含 <code>.git</code> 的本地目录。</span>`
  }
  const pickCard=$('#visualPickCard')
@@ -663,12 +857,19 @@ function renderVisualDock(){
  const plug=pluginState()
  const plugNote=plug.mode==='manual'&&plug.skills.length?' · 已选 '+plug.skills.length+' 个插件':plug.mode==='none'?' · 本次不用插件':''
  const memberOpts=cur=>members.map(m=>`<option value="${m}"${m===cur?' selected':''}>${names[m]}</option>`).join('')
+ const strict=st.strict===true
  const actionBar=$('#visualActionBar')
+ // Per-project opt-in strict check toggle (defaults off) showing current status and covered checks.
  actionBar.innerHTML=`${st.error?`<div class="problem" style="margin:0">${esc(st.error)}</div>`:''}
   <div class="visualMetaRow">
    ${vibe
     ?`<span>默认由 ${names[st.lead]} 主开发、${names[st.peer]} 复核，副本改完自动截图验收，你确认后才写回${esc(plugNote)}</span>`
     :`<label>主开发 <select id="visualLeadSelect">${memberOpts(st.lead)}</select></label><label>复核 <select id="visualPeerSelect">${memberOpts(st.peer)}</select></label><span>隔离副本修改 + Ego 验收${esc(plugNote)}</span>`}
+  </div>
+  <div class="visualMetaRow visualStrictRow" style="margin:6px 0">
+   <label class="autoCheck"><input type="checkbox" id="visualStrictCheck" ${strict?'checked':''}>严格验收</label>
+   <span id="visualStrictState" class="tag ${strict?'done':''}">${strict?'已开启':'已关闭'}</span>
+   <span>${strict?'每轮验收还会检查运行报错、失败请求、破图和横向溢出':'默认关闭；开启后还会检查运行报错、失败请求、破图和横向溢出'}</span>
   </div>
   <div class="visualActionRow">
    <button type="button" id="visualSubmitBtn" class="primary" data-action="submitVisual">${icon('send',14)}${st.submitting?'正在派发…':'确认开始'}</button>
@@ -680,7 +881,15 @@ async function startVisualPreview(entryOverride){
  if(!project)return
  if(!project.workspace){toast('请先在左侧「关联工程」绑定本机 Git 根目录。');showWorkspace();return}
  const st=visualState()
- const entry=(entryOverride??$('#visualEntryInput')?.value??st.entry??'index.html').trim()||'index.html'
+ const fw=resolveProjectFramework(project,library)
+ if(fw.needsTrustedTools&&!st.trustedConfirm){
+  st.error='启动 '+fw.label+' 点选预览会执行受信任工程工具（'+visualFrameworkToolDesc(fw)+'），请先勾选上方「确认执行受信任工程工具」。'
+  toast(st.error)
+  renderVisualDock()
+  return
+ }
+ const rawEntry=(entryOverride??$('#visualEntryInput')?.value??st.entry??'').trim()
+ const entry=fw.isNext?rawEntry:(rawEntry||'index.html')
  if(document.activeElement?.id==='visualEntryInput')document.activeElement.blur()
  st.entry=entry;st.open=true;st.collapsed=false;st.starting=true;st.error=''
  renderVisualDock();navigation()
@@ -718,7 +927,9 @@ async function submitVisual(overrideText){
  if(!st.pick){toast('请先按画布右下角「点选元素」开启选区，再点击一个目标元素。');return}
  const promptText=(overrideText??$('#visualPromptInput')?.value??st.prompt??'').trim()
  if(!promptText){toast('请先输入一句自然语言修改要求。');$('#visualPromptInput')?.focus();return}
- const entry=(st.entry||'index.html').trim()||'index.html'
+ const fw=resolveProjectFramework(project,library)
+ const rawEntry=(st.entry||'').trim()
+ const entry=fw.isNext?rawEntry:(rawEntry||'index.html')
  const vLead=st.lead||'antigravity'
  const vPeer=st.peer&&st.peer!==vLead?st.peer:(vLead==='cursor'?'antigravity':'cursor')
  const plugSel=pluginState()
@@ -734,7 +945,7 @@ async function submitVisual(overrideText){
   room:'group',
   lead:vLead,
   peer:vPeer,
-  visual:{entry,pick:{...st.pick,entry:st.pick.entry||entry}},
+  visual:{entry,pick:{...st.pick,entry:st.pick.entry||entry},strict:st.strict===true},
   confirmTest:true,
   text:promptText,
   pluginSelection,
@@ -892,11 +1103,14 @@ function timeline(t,i){
  ${auto?.lastTest?`<div class="autoTest ${auto.lastTest.ok?'ok':'fail'}"><div class="autoTestHead">${icon(auto.lastTest.ok?'check':'close',14)}<strong>${esc(auto.lastTest.summary)}</strong><span>${esc(runnerTag)} · ${elapsed(auto.lastTest.durationMs||0)}</span></div>${auto.lastTest.output?`<details class="autoLog"${!auto.lastTest.ok&&t.status==='failed'&&!vibe?' open':''}><summary>${vibe?'展开终端验证日志':'查看测试输出'}</summary><pre>${esc(auto.lastTest.output)}</pre></details>`:''}</div>`:''}
  ${auto?.pageVerification?renderPageEvidence(t,auto.pageVerification):''}
  ${auto?.sharedLedger?.length?renderSharedLedger(t):''}
+ ${renderTeamEvents(t,vibe)}
  ${t.engineering&&t.validation&&!t.error?`<div class="engCheck ${t.draft?'ok':''}">${icon(t.draft?'check':'clock',14)}<span>${esc(t.validation)}</span></div>`:''}
  ${renderError(t,vibe)}
  ${t.stale?'<div class="aged">文件已更新，此结果基于旧版本。</div>':''}
+ ${renderBranchBar(t)}
  ${autoChanges.length?act('review','查看整批工程差异',icon('terminal',18)+'<span class="filecardName">'+(vibe?'本次改动涉及 '+autoChanges.length+' 个文件（可展开代码差异）':'共 '+autoChanges.length+' 个文件（修改 '+autoMod+' · 新增 '+autoNew+'）')+'</span><span class="spacer"></span>'+(auto.undone?'已整批撤回 · 查看':auto.written?'已整批写回 · 查看':'审阅并确认写回')+icon('right'),'filecard',t.id):''}
  ${t.draft?act('review',t.engineering?'查看工程改动差异':'查看文件变更',icon(t.engineering?'code':'file',18)+'<span class="filecardName">'+esc(target?target.name:project.file)+'</span><span class="spacer"></span>'+(t.engineering?(t.undone?'已撤回 · 查看差异':t.written?'已写回 · 查看差异':'查看差异并审批'):(t.applied?'已写入 v'+t.applied:'查看草稿'))+icon('right'),'filecard',t.id):''}
+ ${renderTaskMetrics(t)}
  <div class="jobactions">${actions(t)}</div></article>`
 }
 function empty(){
@@ -905,12 +1119,12 @@ function empty(){
   <h1>想先推进哪个产品目标？</h1>
   <p>直接输入想法即可，切换工作方式会保留你已输入的内容。需要写回代码前，始终由你亲自确认。</p>
   <div class="suggest">${act('vibeMode','先聊产品方案与体验',icon('group',19)+'<span>先聊方案<small>对齐目标、页面板块与体验重点，不改原文件</small></span>'+icon('right'),'example','team')}
-  ${act('toggleVisual','打开点选预览，选中元素后一句话修改',icon('target',19)+'<span>点选预览<small>启动静态页内嵌预览，点选元素后自动分工修改并截图验收</small></span>'+icon('right'),'example')}
+  ${act('toggleVisual','打开点选预览（支持静态 / Vite / Next），选中元素后一句话修改',icon('target',19)+'<span>点选预览<small>支持静态 / Vite / Next 内嵌预览，点选元素后自动分工修改并截图验收</small></span>'+icon('right'),'example')}
   ${project.workspace?act('vibeMode','直接修改并运行验证',icon('terminal',19)+'<span>直接做并验证<small>在临时副本修改并跑完验证，确认后再写回</small></span>'+icon('right'),'example','autonomous'):act('workspace','先关联工程',icon('folder',19)+'<span>关联本机工程目录<small>绑定后即可直接修改、跑验证并本地预览</small></span>'+icon('right'),'example')}</div></div>`
  return `<div class="empty"><div class="emptyAv">${dm?avatar(room):members.map(avatar).join('')}</div>
  <h1>${dm?'和 '+names[room]+' 私聊':'这次让谁来接手？'}</h1>
- <p>${dm?'这里的消息不会自动进入项目群。':'在输入框下方选择负责人和复核人，或直接打开「点选预览」改静态页面。'}</p>
- ${dm?'':`<div class="suggest">${act('toggleVisual','打开点选预览',icon('target',19)+'<span>点选预览<small>绑定 Git 根目录静态 HTML，点选元素后自动分工修改与验收</small></span>'+icon('right'),'example')}
+ <p>${dm?'这里的消息不会自动进入项目群。':'在输入框下方选择负责人和复核人，或直接打开「点选预览」修改静态 / Vite / Next 页面。'}</p>
+ ${dm?'':`<div class="suggest">${act('toggleVisual','打开点选预览（支持静态 / Vite / Next）',icon('target',19)+'<span>点选预览<small>绑定 Git 根目录（静态 / Vite / Next），点选元素后自动分工修改与验收</small></span>'+icon('right'),'example')}
  ${act('example','试试接力协作',icon('relay',19)+'<span>接力协作<small>'+(project.sample?'核对报名截止时间的三个边界':project.file==='index.js'?'检查 canJoin 的时间边界':'梳理当前文档的关键问题')+'</small></span>'+icon('right'),'example','relay')}
  ${act('example','试试并行评审',icon('split',19)+'<span>并行评审<small>两位成员分别找出潜在问题</small></span>'+icon('right'),'example','parallel')}</div>`}</div>`
 }
@@ -934,13 +1148,15 @@ function details(){
  const auto=t.autonomous
  const total=auto?Math.max(t.runs.length,autonomousSteps(t).filter(([,l])=>l!=='隔离测试').length):t.engineering?engineeringSteps(t).length:t.mode==='team'?teamSteps(t).length:t.peer?3:1
  const target=engTarget(t),fullTarget=engPath(t,true)
+ const metrics=summarizeTaskMetrics(t)
+ const brRec=extractBranchRecord(t,branchRecords,project?.id)
  return `<div class="block"><div class="row">${badge(t)}<small>${t.mode==='write'?'文件修改':(modes[t.mode]||external)[0]}</small></div>
  <h3>${esc(titleFor(t))}</h3>
  <div class="property">${t.mode==='external'?'交接给':t.engineering||auto?'开发成员':'负责人'}<span>${avatar(t.lead)}${names[t.lead]}</span></div>
  ${t.teamConfig?'<div class="property">分工<span>'+(t.teamConfig.strategy==='auto'?'按需分工':'全员参与')+(t.teamConfig.draft?' · 交付草稿':'')+'</span></div>':''}
  ${t.peer?'<div class="property">复核人<span>'+avatar(t.peer)+names[t.peer]+'</span></div>':''}
  ${t.engineering||auto?'<div class="property">目标工程<span title="'+esc(t.engineering||t.workspace)+'">'+esc(repoName(t.engineering||t.workspace))+'</span></div>':''}
- ${t.visual?.entry?'<div class="property">静态页面<span class="propPath" title="'+esc(t.visual.entry)+'">'+esc(t.visual.entry)+'</span></div>':''}
+ ${t.visual?.entry?'<div class="property">预览入口<span class="propPath" title="'+esc(t.visual.entry)+'">'+esc(t.visual.entry)+'</span></div>':''}
  ${t.visual?.pick?'<div class="property">点选元素<span class="propPath" title="'+esc(t.visual.pick.selector||'')+'">'+esc((t.visual.pick.tag?'<'+t.visual.pick.tag+'> ':'')+(t.visual.pick.selector||''))+'</span></div>':''}
  ${auto?'<div class="property">当前阶段<span>'+esc(autoPhases[auto.phase]||statuses[t.status])+'</span></div>':''}
  ${auto?'<div class="property">自动修订<span>'+(auto.revisions||0)+' / '+(auto.maxRevisions??2)+' 次</span></div>':''}
@@ -949,9 +1165,10 @@ function details(){
  ${target?'<div class="property">目标文件<span class="propPath" title="'+esc(fullTarget)+'">'+esc(target.name)+'</span></div>':''}
  ${t.engineering&&t.validation?'<div class="property">检查结果<span class="propPath" title="'+esc(t.validation)+'">'+esc(t.validation)+'</span></div>':''}
  ${t.engineering?'<div class="property">写回状态<span>'+(t.undone?'已撤回 · '+when(t.undone):t.written?'已写回 · '+when(t.written):t.status==='approval'?'待批准写回':'未写回')+'</span></div>':''}
+ ${brRec?'<div class="property">本地分支<span class="propPath" title="'+esc(brRec.branch)+'">'+esc(brRec.branch)+(brRec.rolledBack?'（已回退）':'（已提交）')+'</span></div>':''}
  ${t.version?'<div class="property">文件基线<span>v'+t.version+(t.stale?' · 已过期':'')+'</span></div>':''}
  <div class="property">任务编号<span>${t.id.slice(0,8)}</span></div>
- ${t.end&&t.start?'<div class="property">总耗时<span>'+elapsed(t.end-t.start)+'</span></div>':''}
+ ${metrics.durationMs!=null?'<div class="property">总耗时<span>'+(metrics.running&&t.start?'<span data-start="'+t.start+'">'+Math.max(0,Math.floor((Date.now()-t.start)/1000))+' 秒</span>':elapsed(metrics.durationMs))+'</span></div>':''}
  ${t.parent?act('select','查看来源任务',icon('back',14)+'返回上次任务','textbtn',t.parent):''}
  </div>
  <div class="block"><h4>执行记录 <span>${finished} / ${total}</span></h4>
@@ -960,6 +1177,7 @@ function details(){
  <span><strong>${names[r.agent]}</strong><small>${esc(r.role)} · ${r.end?duration(r):currentPhase(r)+' · '+duration(r)}</small></span>${icon('right',14)}</button>`).join('')}
  ${t.status==='queued'?'<p class="quiet">等待上一项完成</p>':''}
  </div>
+ ${renderTeamEvents(t,false,true)}
  ${auto?.explored?.length?'<details class="assigned"><summary>已探索文件（'+auto.explored.length+'）</summary>'+auto.explored.map(f=>'<p><code>'+esc(f)+'</code></p>').join('')+'</details>':''}
  ${auto?.testSuite?.files?.length?'<details class="assigned"><summary>基准测试（'+auto.testSuite.files.length+'）</summary>'+auto.testSuite.files.map(f=>'<p><code>'+esc(f)+'</code></p>').join('')+'</details>':''}
  ${t.plugins?`<details class="assigned"><summary>本轮插件与能力（${t.plugins.skills?.length||0} 项指南）</summary>${t.plugins.skills?.length?t.plugins.skills.map(s=>'<p><b>'+esc(s.name)+'</b> · '+esc(s.reason)+'</p>').join(''):'<p class="quiet">'+(t.plugins.enabled?'本轮未命中额外指南插件':'项目已关闭自动插件')+'</p>'}</details>`:''}
@@ -970,7 +1188,7 @@ function details(){
  </div>
  ${t.version?`<div class="block"><h4>相关文件</h4>${act(t.draft?'review':'version','查看文件',icon('file')+esc(project.file)+'<span class="spacer"></span>v'+(t.applied||t.version)+icon('right'),'filecard',t.draft?t.id:t.version)}
  ${t.checks?checks(t.checks):''}</div>`:auto?`<div class="block"><h4>变更文件${auto.changes?.length?' <span>'+auto.changes.length+' 个</span>':''}</h4>${auto.changes?.length?auto.changes.map(c=>'<div class="autoFileRow"><span class="opTag '+c.op+'">'+(c.op==='create'?'新增':'修改')+'</span><code title="'+esc(c.path)+'">'+esc(c.path)+'</code></div>').join('')+act('review','查看整批差异',icon('terminal')+'<span>'+(auto.undone?'已整批撤回 · 查看差异':auto.written?'已整批写回 · 查看差异':'查看全部差异')+'</span>'+icon('right'),'filecard',t.id):'<p class="quiet">测试与复核全部通过后才会生成可审批变更。</p>'}<p class="quiet engFullPath">${esc(t.workspace||'')}</p></div>`:target?`<div class="block"><h4>目标工程文件</h4>${act(t.draft?'review':'refHistory',fullTarget,icon('code')+'<span class="filecardName">'+esc(target.name)+'</span><span class="spacer"></span>'+(t.draft?(t.undone?'已撤回':t.written?'已写回':'查看差异'):'原文')+icon('right'),'filecard',t.draft?t.id:t.id+':'+t.refs.indexOf(target))}<p class="quiet engFullPath">${esc(fullTarget)}</p></div>`:''}
- ${t.runs.length&&t.mode!=='external'?'<div class="block"><h4>用量与费用</h4>'+t.runs.map(r=>'<div class="property">'+names[r.agent]+'<span>'+(r.input!=null&&r.output!=null?(r.input+r.output).toLocaleString()+' tokens':'未报告')+'</span></div>').join('')+'<p class="quiet">'+(t.runs.some(r=>r.estimatedUSD!=null)?'可查部分估算 $'+t.runs.reduce((v,r)=>v+(r.estimatedUSD||0),0).toFixed(5)+' · 非实扣':'CLI 未提供金额')+'。点执行记录查看来源。</p></div>':''}
+ ${t.runs.length&&t.mode!=='external'?'<div class="block"><h4>成本与耗时</h4>'+(metrics.durationMs!=null?'<div class="property">总耗时<span>'+(metrics.running&&t.start?'<span data-start="'+t.start+'">'+Math.max(0,Math.floor((Date.now()-t.start)/1000))+' 秒</span>':elapsed(metrics.durationMs))+'</span></div>':'')+(metrics.hasTokens?'<div class="property">总 Token<span>'+metrics.totalTokens.toLocaleString()+' tokens</span></div>':'')+t.runs.map(r=>'<div class="property">'+names[r.agent]+' · '+esc(r.role)+'<span>'+(r.input!=null&&r.output!=null?(r.input+r.output).toLocaleString()+' tokens':'未报告')+(r.end&&r.start?' · '+elapsed(r.end-r.start):'')+'</span></div>').join('')+'<p class="quiet">'+(metrics.hasCost?'可查部分估算 $'+metrics.estimatedUSD.toFixed(5)+' · 非实扣':'CLI 未提供金额')+'。点执行记录查看来源。</p></div>':''}
  <div class="row actions">${actions(t)}</div>`
 }
 function panel(){
@@ -987,11 +1205,20 @@ function draw(scroll=false){
  navigation();panel();tools();route();renderVisualDock()
  $('#feed').innerHTML=tasks().length?tasks().map(timeline).join(''):empty()
  const waiting=project.tasks.find(t=>t.status==='approval')
+ const diagSummary=state.diagnosticsSummary
+ const diagBanner=diagSummary?.status==='needs_attention'&&!diagDismissed&&localStorage.getItem('agenthub.diagSeen.'+APP_VERSION)!=='1'
+  ?`<div class="noticeBanner warn diagBanner">${icon('shield',15)}<span>首次使用依赖诊断：检测到 ${diagSummary.missingCount} 项核心依赖待配置（当前已识别 ${diagSummary.agentCount} 位 AI 成员）。</span>${act('showDiagnostics','打开依赖诊断','查看诊断','textbtn')}${act('dismissDiagBanner','稍后提醒','稍后','textbtn')}</div>`:''
+ const runArt=projectArtifactJobs().find(j=>j.status==='running')
+ const failArt=!runArt?projectArtifactJobs().find(j=>(j.status==='failed'||j.status==='cancelled')&&!dismissedArtifactJobs.has(j.jobId)):null
+ const artBanner=runArt
+  ?`<div class="noticeBanner artifactBanner">${icon('play',14)}<span>正在执行插件「${esc(artifactKindMeta(runArt.kind).label)}」· ${esc(names[runArt.agent]||runArt.agent)} · <span data-start="${runArt.startedAt}">${Math.max(0,Math.floor((Date.now()-runArt.startedAt)/1000))} 秒</span></span>${act('openPluginExec','查看执行进度','查看进度','textbtn')}${act('cancelArtifactJob','取消本次插件执行','取消','textbtn danger',runArt.jobId)}</div>`
+  :failArt
+  ?`<div class="noticeBanner warn artifactBanner">${icon('warn',14)}<span>插件「${esc(artifactKindMeta(failArt.kind).shortLabel)}」${failArt.status==='cancelled'?'已取消':'执行未完成'}：${esc(failArt.error||'可恢复参数后重试')}</span>${act('recoverArtifactJob','恢复参数并重试','恢复重试','textbtn',failArt.jobId)}${act('dismissArtJob','忽略提示','关闭','textbtn',failArt.jobId)}</div>`:''
  const prev=project.preview?.status==='building'
   ?`<div class="previewBanner building">${icon('clock',15)}<span>正在临时副本构建工作区，构建完成后将启动本地 ${project.preview.target==='vue'?'Vue':'React'} 预览（不改动原工程）…</span>${act('stopPreview','取消构建并停止预览','停止预览','textbtn danger')}</div>`
   :project.preview?.status==='running'
   ?`<div class="previewBanner">${icon('laptop',15)}<span>本地 ${project.preview.target==='vue'?'Vue':'React'} 预览运行中：<code>${esc(project.preview.url)}</code>${project.preview.taskId?'（含候选改动）':''}${project.preview.built?' · 已完成副本构建':''}</span>${act('showWorkspaceTools','查看预览回执','查看详情','textbtn')}${act('stopPreview','停止本地预览','停止预览','textbtn danger')}</div>`:''
- $('#actionHint').innerHTML=prev+(waiting?act('review',waiting.mode==='visual'?'有一项点选预览改动待你批准整批写回':waiting.mode==='autonomous'?'有一项自主开发改动待你批准整批写回':waiting.engineering?'有一项工程改动待你批准写回':'有一项草稿待你确认',icon('inbox')+(waiting.mode==='visual'?'有一项点选预览改动（'+(waiting.autonomous?.changes?.length||0)+' 个文件）待批准整批写回':waiting.mode==='autonomous'?'有一项自主开发改动（'+(waiting.autonomous?.changes?.length||0)+' 个文件）待批准整批写回':waiting.engineering?'有一项工程改动（'+esc(engTarget(waiting)?.name||'文件')+'）待批准写回':'有一份文件草稿待确认') +' <strong>立即审阅 →</strong>','hint',waiting.id):'')
+ $('#actionHint').innerHTML=diagBanner+artBanner+prev+(waiting?act('review',waiting.mode==='visual'?'有一项点选预览改动待你批准整批写回':waiting.mode==='autonomous'?'有一项自主开发改动待你批准整批写回':waiting.engineering?'有一项工程改动待你批准写回':'有一项草稿待你确认',icon('inbox')+(waiting.mode==='visual'?'有一项点选预览改动（'+(waiting.autonomous?.changes?.length||0)+' 个文件）待批准整批写回':waiting.mode==='autonomous'?'有一项自主开发改动（'+(waiting.autonomous?.changes?.length||0)+' 个文件）待批准整批写回':waiting.engineering?'有一项工程改动（'+esc(engTarget(waiting)?.name||'文件')+'）待批准写回':'有一份文件草稿待确认') +' <strong>立即审阅 →</strong>','hint',waiting.id):'')
  if(typeof window.renderVctEmbed==='function')window.renderVctEmbed(project)
  box.scrollTop=end||scroll?box.scrollHeight:pos
 }
@@ -1008,7 +1235,8 @@ function showTeam(){
   '<section class="block"><div class="row">'+avatar(r.agent)+'<strong>'+names[r.agent]+'</strong>'+esc(r.role)+badge({status:Object.hasOwn(statuses,r.status)?r.status:'failed'})+'</div><p class="quiet">'+esc(r.model||'等待运行回执')+(r.end&&r.start?' · '+elapsed(r.end-r.start):'')+'</p><div class="answer">'+rich(r.summary||'')+'</div></section>').join('')+'</div>')
  dialog.scrollTop=pos
 }
-function modal(title,body,buttons='',wide=false){
+function modal(title,body,buttons='',wide=false,kind=''){
+ activeModalKind=kind
  dialog.classList.toggle('wide',wide)
  dialog.innerHTML=`<div class="dialogTitle"><h2>${esc(title)}</h2>${act('close','关闭',icon('close',20),'icon')}</div>
  <div class="dialogBody">${body}</div>${buttons?'<footer>'+buttons+'</footer>':''}`
@@ -1131,9 +1359,14 @@ function showPlugins(){
  }).join('')
  const prefs=ps.rolePreferences||defaultRoleFocus
  const compare=Array.isArray(ps.imageComparison)&&ps.imageComparison.length?ps.imageComparison:defaultImageComparison
- modal('内置自动插件与工作台能力',
-  `<p class="quiet">支持按分类多选或按意图自动匹配本机白名单私有指南（<code>~/.codex/skills/codex-*/SKILL.md</code>，覆盖前端、测试工程、PPT 演示、产品策划、宣传视频与 3D 建模）。所有指南均为严格只读参考，绝不自动发起付费生成、外发数据或操控外部软件。</p>
-  <label class="checkbox"><input type="checkbox" id="autoPluginsToggle" ${ps.enabled?'checked':''}><strong>当前项目默认启用自动插件</strong></label>
+ modal('插件执行与工作台能力',
+  `<div class="pluginExecBanner">
+   <div><strong>执行插件生成成果</strong><small>选择成果类型（PPT / 产品 / 策划 / 视频 / 3D 模型 / 图片）、成员与主题，支持进度追踪、随时取消与失败恢复，产物自动归档至「成果中心」。</small></div>
+   <div class="row">${act('openPluginExec','打开执行插件面板',icon('play',14)+'执行插件','primary')}${act('openArtifacts','打开成果中心',icon('package',14)+'成果中心','minor')}</div>
+  </div>
+  <div class="pluginQuickKinds">${ARTIFACT_KINDS.map(k=>act('openPluginExecKind','执行 '+k.label+' 插件',esc(k.shortLabel),'minor',k.id)).join('')}</div>
+  <p class="quiet">下方为对话只读指南插件（<code>~/.codex/skills/codex-*/SKILL.md</code>），仅作方法论与工作标准参考，绝不自动发起付费生成或外发。</p>
+  <label class="checkbox"><input type="checkbox" id="autoPluginsToggle" ${ps.enabled?'checked':''}><strong>当前项目默认启用自动指南插件</strong></label>
   <h4>已识别的本机分类白名单技能（${ps.availableSkills.length}）</h4>
   ${grouped||'<p class="quiet">当前本机未发现白名单内的私有技能目录。</p>'}
   <h4>推荐项目分工方向 ${act('roster','打开项目分工设置','去分工设置','textbtn')}</h4>
@@ -1146,7 +1379,7 @@ function showPlugins(){
   </div>
   <h4>工作台内置检查与外部能力状态</h4>
   <div class="toolStatusList">${ps.tools.map(x=>`<div class="toolStatusRow"><span class="tag ${x.status==='ready'?'done':x.status==='missing'?'failed':'queued'}">${esc(pluginStateLabel[x.status]||x.status)}</span><div><strong>${esc(x.label)}</strong><small>${esc(x.detail)}</small></div></div>`).join('')}</div>`,
-  act('close','关闭','完成','minor'),true)
+  act('openPluginExec','执行插件',icon('play',14)+'执行插件','primary')+act('close','关闭','完成','minor'),true)
 }
 function showWorkspaceTools(){
  const wi=project.workspaceInfo
@@ -1189,7 +1422,7 @@ function review(t){
   const buttons=hasFinal&&t.status==='approval'
    ?act('reject','拒绝','拒绝','minor danger',t.id)+act('revise','返工','返工','minor',t.id)+act('approve','确认整批写回工程','确认整批写回工程','primary',t.id)
    :hasFinal&&t.status==='done'&&a.written&&!a.undone
-   ?act('confirmUndo','撤回整批写回','撤回整批写回','minor danger',t.id)+act('close','关闭窗口','关闭','minor')
+   ?branchActions(t)+act('confirmUndo','撤回整批写回','撤回整批写回','minor danger',t.id)+act('close','关闭窗口','关闭','minor')
    :!hasFinal?act('revise','基于保留候选返工','基于保留候选返工','primary',t.id)+act('close','关闭窗口','关闭','minor')
    :act('close','关闭窗口','完成','minor')
   const previewBtns=hasFinal&&project.workspaceInfo?.previewReady&&t.status==='approval'
@@ -1225,7 +1458,7 @@ function review(t){
   const buttons=t.status==='approval'
    ?act('reject','拒绝','拒绝','minor danger',t.id)+act('revise','返工','返工','minor',t.id)+act('approve','确认写回工程','确认写回工程','primary',t.id)
    :t.status==='done'&&t.written&&!t.undone
-   ?act('confirmUndo','撤回写回','撤回写回','minor danger',t.id)+act('close','关闭窗口','关闭','minor')
+   ?branchActions(t)+act('confirmUndo','撤回写回','撤回写回','minor danger',t.id)+act('close','关闭窗口','关闭','minor')
    :act('close','关闭窗口','完成','minor')
   modal(t.status==='approval'?'审阅并确认写回工程':'查看工程改动',
    `<div class="engMeta"><div class="filename">${icon('code',16)}<strong>${esc(file.name)}</strong>${badge(t)}</div><div class="engPath">${esc(fullPath)}</div></div>
@@ -1543,7 +1776,7 @@ document.addEventListener('click',async e=>{
   const matchRes=(pv?.results||[]).find(r=>(r.screenshots||r.shots||[]).some(s=>(typeof s==='string'?s:s?.file)===file))
   const shotRaw=(matchRes?.screenshots||matchRes?.shots||[]).find(s=>(typeof s==='string'?s:s?.file)===file)
   const shotLabel=typeof shotRaw==='string'?shotRaw:(shotRaw?.label||file)
-  const fwLabel=matchRes?.target==='web'?'静态页面':matchRes?.target==='vue'?'Vue':'React'
+  const fwLabel=pageEvidenceTargetLabel(matchRes?.target||'web')
   const obs=matchRes?.observed?.initial!=null?`观测字号：${matchRes.observed.initial}→${matchRes.observed.afterUp1}→${matchRes.observed.afterUp2}→${matchRes.observed.afterDown}→${matchRes.observed.afterReset}（期望步长 ${matchRes.observed.expectedStep}px）`:''
   modal(shotLabel||'Ego 自动页面验收截图',
    `<p class="quiet">任务 #${esc(tid.slice(0,8))} · ${esc(fwLabel)}${pv?.preset?' · 预设 '+esc(pv.preset):''} · 文件 <code>${esc(file)}</code></p>
@@ -1705,7 +1938,7 @@ document.addEventListener('click',async e=>{
  case 'create':case 'project':{
   const p=a==='project'?id:(await action({action:'create',name:$('#projectName').value,sample:$('#sample').checked,code:$('#code').checked})).id
   drafts.set(draftKey(),input.value);dialog.close()
-  if(p!==project.id){library=null;lastWsCheck=null;switching=true;await refresh(true,p);switching=false;if(project.id===p)roomChange('group',false)}
+  if(p!==project.id){library=null;lastWsCheck=null;artifactTextCache.clear();resetArtifactSelection(true);switching=true;await refresh(true,p);switching=false;if(project.id===p)roomChange('group',false)}
   break
  }
  case 'inbox':case 'all':{
@@ -1714,8 +1947,279 @@ document.addEventListener('click',async e=>{
   break
  }
  case 'team':showTeam();break
- case 'info':
-  modal('成员与连接',members.map(x=>`<div class="person">${avatar(x)}<span>${names[x]}<small>${source[x]}</small></span><span class="spacer"></span>${connection(x)}</div>`).join('')+'<p class="quiet">连接按本次启动后的实际回复显示。Cursor 使用本机 cursor-agent（Grok Build），不代表独立的 Grok Bot。若提示未登录，在终端运行 <code>cursor-agent login --device-code</code> 或 <code>agy login</code> 后重新发送。</p><p class="quiet">私聊独立保存。群内发送会向选中的服务提供任务和当前文件。点执行记录查看用量；实际扣费以各服务账单为准。</p>');break
+ case 'info':showInfoModal();break
+ case 'showDiagnostics':
+  localStorage.setItem('agenthub.diagSeen.'+APP_VERSION,'1')
+  diagDismissed=true
+  showDiagnostics(true)
+  break
+ case 'dismissDiagBanner':
+  localStorage.setItem('agenthub.diagSeen.'+APP_VERSION,'1')
+  diagDismissed=true
+  draw()
+  break
+ case 'refreshDiagnostics':
+  showDiagnostics(true)
+  break
+ case 'checkUpdate':{
+  if(updateState.checking)break
+  updateState={checking:true,result:updateState.result}
+  if(activeModalKind==='diagnostics')showDiagnostics(false)
+  else if(activeModalKind==='info')showInfoModal()
+  try{
+   const res=await request('update-check',{confirm:true})
+   updateState={checking:false,result:res}
+   toast(res.ok?(res.hasUpdate?'发现新版本 v'+res.latestVersion:'当前已是最新版本 v'+res.currentVersion):(res.error||'检查升级失败'))
+  }catch(err){
+   updateState={checking:false,result:{ok:false,currentVersion:APP_VERSION,error:err.message,releaseUrl:'https://github.com/Bniya-cn/AgentHub/releases',checkedAt:Date.now()}}
+   toast(err.message)
+  }
+  if(dialog.open){
+   if(activeModalKind==='diagnostics')showDiagnostics(false)
+   else if(activeModalKind==='info')showInfoModal()
+  }
+  break
+ }
+ case 'openPluginExec':
+  pop()
+  if(!pluginExecState().prompt&&input.value.trim())pluginExecState().prompt=input.value.trim()
+  showPluginExecuteModal()
+  break
+ case 'openPluginExecKind':
+  pop()
+  showPluginExecuteModal({kind:id})
+  break
+ case 'pickExecKind':{
+  const st=pluginExecState()
+  st.kind=id;st.error=''
+  showPluginExecuteModal()
+  break
+ }
+ case 'pickExecAgent':{
+  const st=pluginExecState()
+  st.agent=id;st.error=''
+  showPluginExecuteModal()
+  break
+ }
+ case 'runArtifactPlugin':{
+  const st=pluginExecState()
+  const promptVal=($('#plugExecPrompt')?.value??st.prompt??'').trim()
+  st.prompt=promptVal
+  if(!promptVal){
+   st.error='请先输入要生成的主题或具体要求。'
+   showPluginExecuteModal()
+   $('#plugExecPrompt')?.focus()
+   break
+  }
+  st.submitting=true;st.error=''
+  showPluginExecuteModal()
+  try{
+   await request('artifacts/execute',{id:project.id,kind:st.kind,agent:st.agent,prompt:promptVal,confirm:true})
+   st.error=''
+   await refresh(true)
+   toast('已开始执行「'+artifactKindMeta(st.kind).label+'」插件')
+   if(dialog.open&&activeModalKind==='pluginExec')showPluginExecuteModal()
+  }catch(err){
+   st.error=err.message
+   toast(err.message)
+   if(dialog.open&&activeModalKind==='pluginExec')showPluginExecuteModal()
+  }finally{
+   st.submitting=false
+  }
+  break
+ }
+ case 'cancelArtifactJob':{
+  b.disabled=true
+  try{
+   await request('artifacts/cancel',{id:project.id,jobId:id})
+   await refresh(true)
+   toast('已取消插件执行，可随时恢复参数重试')
+   if(menu==='plugins')renderPluginPopover()
+   if(dialog.open&&activeModalKind==='pluginExec')showPluginExecuteModal()
+   else if(dialog.open&&activeModalKind==='artifacts')showArtifactsModal()
+  }finally{b.disabled=false}
+  break
+ }
+ case 'recoverArtifactJob':case 'retryArtifactJob':{
+  const job=projectArtifactJobs().find(j=>j.jobId===id)
+  if(!job){toast('找不到该插件记录');break}
+  dismissedArtifactJobs.add(job.jobId)
+  const st=pluginExecState()
+  st.kind=job.kind;st.agent=job.agent;st.prompt=job.prompt;st.error=''
+  if(a==='retryArtifactJob'){
+   st.submitting=true
+   showPluginExecuteModal()
+   try{
+    await request('artifacts/execute',{id:project.id,kind:st.kind,agent:st.agent,prompt:st.prompt,confirm:true})
+    await refresh(true)
+    toast('已重新发起「'+artifactKindMeta(st.kind).label+'」插件执行')
+   }catch(err){
+    st.error=err.message;toast(err.message)
+   }finally{
+    st.submitting=false
+    if(dialog.open&&activeModalKind==='pluginExec')showPluginExecuteModal()
+   }
+  }else{
+   showPluginExecuteModal()
+   toast('已恢复上次执行参数，可修改后重新执行')
+  }
+  break
+ }
+ case 'dismissArtJob':
+  dismissedArtifactJobs.add(id)
+  draw()
+  break
+ case 'openArtifacts':
+  pop()
+  artifactView.mode='browse'
+  await refresh(true)
+  showArtifactsModal()
+  break
+ case 'openArtifactDetail':
+  artifactView.mode='browse'
+  artifactView.kind='all'
+  artifactView.selectedId=id
+  artifactView.selectedFile=''
+  artifactView.fileForId=''
+  artifactView.htmlMode='sandbox'
+  await refresh(true)
+  showArtifactsModal()
+  break
+ case 'refreshArtifacts':
+  artifactTextCache.clear()
+  await refresh(true)
+  showArtifactsModal()
+  toast('已刷新成果列表')
+  break
+ case 'artifactMode':
+  artifactView.mode=id==='compare'?'compare':'browse'
+  artifactView.compareFile=''
+  artifactView.comparePair=''
+  showArtifactsModal()
+  break
+ case 'artifactFilter':
+  artifactView.kind=id||'all'
+  artifactView.selectedFile=''
+  artifactView.fileForId=''
+  artifactView.htmlMode='sandbox'
+  showArtifactsModal()
+  break
+ case 'selectArtifact':
+  artifactView.selectedId=id
+  artifactView.selectedFile=''
+  artifactView.fileForId=''
+  artifactView.htmlMode='sandbox'
+  showArtifactsModal()
+  break
+ case 'selectArtifactFile':
+  artifactView.selectedFile=id
+  artifactView.fileForId=artifactView.selectedId
+  artifactView.htmlMode='sandbox'
+  showArtifactsModal()
+  break
+ case 'artifactHtmlMode':
+  artifactView.htmlMode=id==='source'?'source':'sandbox'
+  showArtifactsModal()
+  break
+ case 'compareThisArtifact':{
+  const list=projectArtifacts()
+  const target=list.find(x=>x.id===id)
+  const otherArt=list.find(x=>x.id!==id&&x.kind===target?.kind)||list.find(x=>x.id!==id)
+  if(target&&otherArt){
+   const ordered=[target,otherArt].sort((x,y)=>(x.createdAt||0)-(y.createdAt||0))
+   artifactView.compareBase=ordered[0].id
+   artifactView.compareNext=ordered[1].id
+  }
+  artifactView.mode='compare'
+  artifactView.compareFile=''
+  artifactView.comparePair=''
+  showArtifactsModal()
+  break
+ }
+ case 'compareArtifactFile':
+  artifactView.compareFile=id
+  showArtifactsModal()
+  break
+ case 'downloadArtifactFile':{
+  const colon=id.indexOf(':')
+  const artId=id.slice(0,colon),fileName=id.slice(colon+1)
+  if(!artId||!fileName)break
+  const res=await fetch(artifactFileURL(artId,fileName,true),{headers:{'X-AgentHub':'local'}})
+  if(!res.ok)throw Error('无法下载该成果文件')
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(await res.blob())
+  link.download=fileName.split('/').pop()||'artifact'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),10000)
+  break
+ }
+ case 'openPublishBranch':
+  if(t)showPublishBranch(t)
+  break
+ case 'confirmPublishBranch':{
+  if(!t)break
+  const branchVal=($('#branchNameInput')?.value||'').trim()
+  const confirmed=Boolean($('#branchConfirmCheck')?.checked)
+  const errEl=$('#branchErr')
+  const showBranchErr=msg=>{if(errEl){errEl.textContent=msg;errEl.hidden=false}}
+  if(errEl){errEl.hidden=true;errEl.textContent=''}
+  if(!validateBranchName(branchVal)){
+   showBranchErr('本地分支名无效：仅支持字母、数字及 . _ / -，不可包含空格、.. 或 .lock。')
+   $('#branchNameInput')?.focus()
+   break
+  }
+  if(!confirmed){
+   showBranchErr('请先勾选确认框，明确授权仅在本地新建分支提交（不推送远端）。')
+   break
+  }
+  b.disabled=true
+  try{
+   const res=await action({action:'publishBranch',task:t.id,branch:branchVal,confirm:true})
+   const rec=res?.result&&typeof res.result==='object'
+    ?{branch:res.result.branch||branchVal,commit:res.result.commit||res.result.sha||'',at:res.result.at||Date.now(),rolledBack:false}
+    :{branch:branchVal,commit:'',at:Date.now(),rolledBack:false}
+   branchRecords.set(project.id+':'+t.id,rec)
+   dialog.close()
+   await refresh(true)
+   toast('已新建本地分支并提交：'+rec.branch)
+  }catch(err){
+   showBranchErr(err.message)
+  }finally{b.disabled=false}
+  break
+ }
+ case 'openRollbackBranch':
+  if(t)showRollbackBranch(t)
+  break
+ case 'confirmRollbackBranch':{
+  if(!t)break
+  const confirmed=Boolean($('#rollbackConfirmCheck')?.checked)
+  const errEl=$('#branchErr')
+  const showBranchErr=msg=>{if(errEl){errEl.textContent=msg;errEl.hidden=false}}
+  if(errEl){errEl.hidden=true;errEl.textContent=''}
+  if(!confirmed){
+   showBranchErr('请先勾选确认框后再回退本地分支。')
+   break
+  }
+  b.disabled=true
+  try{
+   const prevRec=extractBranchRecord(t,branchRecords,project.id)
+   const res=await action({action:'rollbackBranch',task:t.id,confirm:true})
+   const nextRec={
+    branch:res?.result?.branch||prevRec?.branch||'',
+    commit:res?.result?.commit||prevRec?.commit||'',
+    at:prevRec?.at||null,
+    rolledBack:true,
+    rolledBackAt:res?.result?.rolledBackAt||Date.now()
+   }
+   branchRecords.set(project.id+':'+t.id,nextRec)
+   dialog.close()
+   await refresh(true)
+   toast('已回退本地分支提交')
+  }catch(err){
+   showBranchErr(err.message)
+  }finally{b.disabled=false}
+  break
+ }
  case 'toggleAnswer':
   answerOpen.set(id,answerOpen.get(id)!==true)
   draw();break
@@ -1867,14 +2371,39 @@ document.addEventListener('click',async e=>{
 document.addEventListener('input',e=>{
  if(!project)return
  if(e.target.id==='visualEntryInput'){
-  visualState().entry=e.target.value
+  const st=visualState()
+  st.entry=e.target.value
+  st.entryTouched=true
  }else if(e.target.id==='visualPromptInput'){
   visualState().prompt=e.target.value
   updateVisualSubmitState()
+ }else if(e.target.id==='plugExecPrompt'){
+  pluginExecState().prompt=e.target.value
  }
 })
 document.addEventListener('change',async e=>{
- if(e.target.id==='visualLeadSelect'&&project){
+ if(e.target.id==='visualTrustedConfirm'&&project){
+  const st=visualState()
+  st.trustedConfirm=Boolean(e.target.checked)
+  st.error=''
+  renderVisualDock()
+ }else if(e.target.id==='visualStrictCheck'&&project){
+  // Toggle per-project strict verification state and refresh dock status badge.
+  const st=visualState()
+  st.strict=Boolean(e.target.checked)
+  renderVisualDock()
+  $('#visualStrictCheck')?.focus?.()
+ }else if(e.target.id==='cmpBaseSelect'){
+  artifactView.compareBase=e.target.value
+  artifactView.compareFile=''
+  artifactView.comparePair=''
+  showArtifactsModal()
+ }else if(e.target.id==='cmpNextSelect'){
+  artifactView.compareNext=e.target.value
+  artifactView.compareFile=''
+  artifactView.comparePair=''
+  showArtifactsModal()
+ }else if(e.target.id==='visualLeadSelect'&&project){
   const st=visualState()
   st.lead=e.target.value
   if(st.peer===st.lead)st.peer=st.lead==='cursor'?'antigravity':'cursor'
@@ -1927,9 +2456,357 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Enter'&&e.target.id==='workspaceDir'&&!e.isComposing)dialog.querySelector('[data-action=saveWorkspace]')?.click()
 })
 dialog.addEventListener('click',e=>{if(e.target===dialog&&e.offsetX<0)dialog.close()})
+dialog.addEventListener('close',()=>{activeModalKind=''})
+window.__agenthubOpenDiagnostics=()=>{if(project)showDiagnostics(true)}
+window.__agenthubOpenUpdate=()=>{if(project)showDiagnostics(true)}
 await refresh(true,localStorage.getItem('agenthub.activeProject')||'')
 if(project)roomChange('group',false)
 setInterval(()=>{if(!switching&&!busy)refresh()},1250)
+
+function renderUpdateSection(){
+ const res=updateState.result
+ let statusHtml='<p class="quiet">仅在你手动点击下方按钮时查询 GitHub Releases 最新版本；不会自动联网、自动下载或静默覆盖程序。</p>'
+ if(updateState.checking){
+  statusHtml='<p class="quiet">正在检查 GitHub Releases 最新版本…</p>'
+ }else if(res){
+  if(res.ok&&res.hasUpdate){
+   statusHtml=`<div class="updateCard hasUpdate">
+    <div class="row"><span class="tag approval">发现新版本 v${esc(res.latestVersion)}</span><small>当前 v${esc(res.currentVersion)}${res.publishedAt?' · '+esc(res.publishedAt.slice(0,10)):''}</small></div>
+    ${res.notes?`<pre class="updateNotes">${esc(res.notes)}</pre>`:''}
+    <div class="row"><a class="primary linkBtn" href="${esc(res.releaseUrl)}" target="_blank" rel="noopener noreferrer">${icon('download',14)}前往发布页手动下载</a></div>
+   </div>`
+  }else if(res.ok){
+   statusHtml=`<div class="updateCard latest"><span class="tag done">已是最新版本</span><span>当前版本 v${esc(res.currentVersion)}（最新 v${esc(res.latestVersion)}） · 检查于 ${time(res.checkedAt||Date.now())}</span></div>`
+  }else{
+   statusHtml=`<div class="problem" style="margin:8px 0">${esc(res.error||'检查升级失败')}</div><p class="quiet"><a href="${esc(res.releaseUrl||'https://github.com/Bniya-cn/AgentHub/releases')}" target="_blank" rel="noopener noreferrer">手动打开 GitHub Releases 发布页</a></p>`
+  }
+ }
+ return `<div class="updateBox">
+  <div class="rosterHeadRow"><h4>版本与手动升级检查（v${APP_VERSION}）</h4><button type="button" class="minor" data-action="checkUpdate"${updateState.checking?' disabled':''}>${icon('refresh',14)}${updateState.checking?'检查中…':'手动检查升级'}</button></div>
+  ${statusHtml}
+ </div>`
+}
+function showInfoModal(){
+ modal('成员与连接 · AgentHub '+APP_VERSION,
+  members.map(x=>`<div class="person">${avatar(x)}<span>${names[x]}<small>${source[x]}</small></span><span class="spacer"></span>${connection(x)}</div>`).join('')+
+  '<p class="quiet">连接按本次启动后的实际回复显示。Cursor 使用本机 cursor-agent（Grok Build），不代表独立的 Grok Bot。若提示未登录，在终端运行 <code>cursor-agent login --device-code</code> 或 <code>agy login</code> 后重新发送。</p>'+
+  '<p class="quiet">私聊独立保存。群内发送会向选中的服务提供任务和当前文件。点执行记录查看用量；实际扣费以各服务账单为准。</p>'+
+  renderUpdateSection(),
+  act('showDiagnostics','打开依赖诊断',icon('shield',14)+'依赖诊断','minor')+act('close','关闭','关闭','minor'),
+  false,'info')
+}
+async function showDiagnostics(autoFetch=true){
+ const renderBody=()=>{
+  const d=diagCache
+  if(!d){
+   return '<p class="quiet">正在检测本机 Node.js、Git、数据目录与 AI 成员 CLI 状态…</p>'+renderUpdateSection()
+  }
+  const statusMap={ok:['已就绪','done'],warn:['建议优化','queued'],missing:['待配置','failed']}
+  const rows=(d.items||[]).map(item=>{
+   const [lbl,cls]=statusMap[item.status]||['未知','queued']
+   const membersHtml=item.members
+    ?`<div class="diagMembers">${Object.entries(item.members).map(([k,v])=>`<span class="diagMember ${v.ready?'ready':'missing'}">${avatar(k)}<b>${esc(names[k]||v.label)}</b><small>${v.ready?'已配置':'未配置'}</small></span>`).join('')}</div>`
+    :''
+   return `<div class="toolStatusRow"><span class="tag ${cls}">${lbl}</span><div class="diagItemBody"><strong>${esc(item.label)}</strong><small>${esc(item.detail)}</small>${item.hint?`<small class="diagHint">指引：${esc(item.hint)}</small>`:''}${membersHtml}</div></div>`
+  }).join('')
+  return `<div class="diagSummary ${d.status==='ready'?'ok':'warn'}">
+   <span class="tag ${d.status==='ready'?'done':'approval'}">${d.status==='ready'?'核心依赖已就绪':'存在待配置项'}</span>
+   <div><strong>${esc(d.summary)}</strong><small>AgentHub v${esc(d.version||APP_VERSION)} · ${esc(d.platform||'')}/${esc(d.arch||'')} · ${esc(d.nodeVersion||'')}</small></div>
+  </div>
+  <div class="toolStatusList">${rows}</div>
+  ${renderUpdateSection()}`
+ }
+ modal('首次使用依赖诊断与升级',renderBody(),
+  act('refreshDiagnostics','重新检测本机依赖',icon('refresh',14)+'重新检测','minor')+act('close','关闭','完成','minor'),
+  true,'diagnostics')
+ if(autoFetch&&!diagLoading){
+  diagLoading=true
+  try{
+   diagCache=await request('diagnostics')
+  }catch(err){
+   toast('依赖诊断读取失败：'+err.message)
+  }finally{
+   diagLoading=false
+   if(dialog.open&&activeModalKind==='diagnostics')showDiagnostics(false)
+  }
+ }
+}
+function showPluginExecuteModal(prefill=null){
+ const st=pluginExecState()
+ if(prefill&&typeof prefill==='object'){
+  if(prefill.kind)st.kind=prefill.kind
+  if(prefill.agent)st.agent=prefill.agent
+  if(prefill.prompt!==undefined)st.prompt=prefill.prompt
+ }
+ const jobs=projectArtifactJobs()
+ const running=jobs.find(j=>j.status==='running')
+ const lastEnded=!running?jobs[0]:null
+ const kindMeta=artifactKindMeta(st.kind)
+ const avail=state?.available||{}
+ const modReady=state?.artifactsAvailable!==false
+ const statusCard=running
+  ?`<div class="pluginExecStatus running">
+   <div class="row"><span class="tag running">执行中</span><strong>${esc(artifactKindMeta(running.kind).label)} · ${esc(names[running.agent]||running.agent)}</strong><span class="spacer"></span><small><span data-start="${running.startedAt}">${Math.max(0,Math.floor((Date.now()-running.startedAt)/1000))} 秒</span></small></div>
+   <p class="quiet">${esc(running.phase||'正在生成成果…')} · 主题：${esc(running.prompt.slice(0,80))}</p>
+   <div class="row">${act('cancelArtifactJob','取消本次插件执行',icon('stop',13)+'取消执行','minor danger',running.jobId)}</div>
+  </div>`
+  :lastEnded?.status==='done'&&lastEnded.artifact
+  ?`<div class="pluginExecStatus done">
+   <div class="row"><span class="tag done">已完成</span><strong>${esc(lastEnded.artifact.name||artifactKindMeta(lastEnded.kind).label)}</strong><span class="spacer"></span>${act('openArtifactDetail','在成果中心查看该产物','去成果中心查看','primary',lastEnded.artifact.id)}</div>
+   <p class="quiet">${esc(lastEnded.artifact.summary||'成果已保存到当前项目的成果中心。')}</p>
+  </div>`
+  :lastEnded&&(lastEnded.status==='failed'||lastEnded.status==='cancelled')
+  ?`<div class="pluginExecStatus failed">
+   <div class="row"><span class="tag failed">${lastEnded.status==='cancelled'?'已取消':'执行失败'}</span><strong>${esc(artifactKindMeta(lastEnded.kind).label)} · ${esc(names[lastEnded.agent]||lastEnded.agent)}</strong></div>
+   <p class="quiet errText">${esc(lastEnded.error||'本次执行未完成')}</p>
+   <div class="row">${act('recoverArtifactJob','恢复上次参数到输入框','恢复参数','minor',lastEnded.jobId)}${act('retryArtifactJob','按原参数立即重试',icon('refresh',13)+'立即重试','primary',lastEnded.jobId)}</div>
+  </div>`
+  :''
+ const kindGrid=`<div class="execKindGrid" role="radiogroup" aria-label="插件类型">${ARTIFACT_KINDS.map(k=>`<button type="button" role="radio" aria-checked="${st.kind===k.id}" class="execKindCard${st.kind===k.id?' picked':''}" data-action="pickExecKind" data-id="${esc(k.id)}"><strong>${esc(k.shortLabel)}</strong><small>${esc(k.label)}</small></button>`).join('')}</div>`
+ const memberGrid=`<div class="execAgentRow" role="radiogroup" aria-label="执行成员">${members.map(m=>`<button type="button" role="radio" aria-checked="${st.agent===m}" class="execAgentBtn${st.agent===m?' picked':''}" data-action="pickExecAgent" data-id="${esc(m)}">${avatar(m)}<span><strong>${esc(names[m])}</strong><small>${avail[m]?'已配置':'未配置'}</small></span></button>`).join('')}</div>`
+ const body=`
+  ${!modReady?'<div class="problem">成果执行模块（artifacts.mjs）尚未加载，暂无法执行插件；模块就绪后刷新即可使用。</div>':''}
+  ${statusCard}
+  <h4>1. 选择成果类型</h4>
+  ${kindGrid}
+  <p class="quiet" style="margin-top:6px">${esc(kindMeta.hint)}</p>
+  <h4>2. 选择执行成员</h4>
+  ${memberGrid}
+  <h4>3. 输入主题与具体要求</h4>
+  <textarea id="plugExecPrompt" rows="4" maxlength="4000" placeholder="${esc(kindMeta.placeholder)}" aria-label="插件主题与要求">${esc(st.prompt)}</textarea>
+  ${st.error?`<div class="problem">${esc(st.error)}</div>`:''}
+  <p class="quiet">点击下方「执行插件」后才会在本机调用所选成员生成成果，执行期间可随时取消，失败时保留参数支持恢复重试。</p>
+ `
+ const canRun=modReady&&!running&&!st.submitting
+ modal('执行插件 · 生成项目成果',body,
+  act('openArtifacts','打开成果中心',icon('package',14)+'成果中心','minor')+
+  act('close','关闭','关闭','minor')+
+  `<button type="button" class="primary" data-action="runArtifactPlugin"${canRun?'':' disabled'}>${icon('play',14)}${st.submitting?'提交中…':running?'执行中…':'执行插件'}</button>`,
+  true,'pluginExec')
+}
+function showArtifactsModal(){
+ if(artifactView.projectId&&artifactView.projectId!==project.id){
+  artifactTextCache.clear()
+  resetArtifactSelection(true)
+ }
+ artifactView.projectId=project.id
+ const list=projectArtifacts()
+ const jobs=projectArtifactJobs()
+ const running=jobs.find(j=>j.status==='running')
+ const failed=!running?jobs.find(j=>j.status==='failed'||j.status==='cancelled'):null
+ const topBar=`<div class="artifactTopBar">
+  <div class="pluginModeTabs" role="tablist" aria-label="成果中心视图">
+   <button type="button" role="tab" aria-selected="${artifactView.mode==='browse'}" class="${artifactView.mode==='browse'?'picked':''}" data-action="artifactMode" data-id="browse">成果浏览 (${list.length})</button>
+   <button type="button" role="tab" aria-selected="${artifactView.mode==='compare'}" class="${artifactView.mode==='compare'?'picked':''}" data-action="artifactMode" data-id="compare">${icon('compare',12)}版本比较</button>
+  </div>
+  <div class="row">
+   ${act('openPluginExec','执行插件生成新成果',icon('play',13)+'执行插件','primary')}
+   ${act('refreshArtifacts','刷新成果列表',icon('refresh',13)+'刷新','minor')}
+  </div>
+ </div>`
+ const jobBar=running
+  ?`<div class="engBar ready">${icon('clock',14)}<span>正在执行「${esc(artifactKindMeta(running.kind).label)}」· ${esc(names[running.agent]||running.agent)} · <span data-start="${running.startedAt}">${Math.max(0,Math.floor((Date.now()-running.startedAt)/1000))} 秒</span></span>${act('cancelArtifactJob','取消执行','取消执行','textbtn danger',running.jobId)}</div>`
+  :failed
+  ?`<div class="engBar warn">${icon('warn',14)}<span>上次「${esc(artifactKindMeta(failed.kind).shortLabel)}」${failed.status==='cancelled'?'已取消':'失败'}：${esc(failed.error||'可恢复重试')}</span>${act('recoverArtifactJob','恢复重试','恢复重试','textbtn',failed.jobId)}</div>`
+  :''
+
+ let mainHtml=''
+ const pendingFetches=[]
+ if(artifactView.mode==='compare'){
+  if(list.length<2){
+   mainHtml=`<div class="artifactEmpty">${icon('compare',24)}<strong>至少需要 2 份成果才能进行版本比较</strong><p class="quiet">执行插件生成新版本后，即可在此对比文件清单变化、文本行级差异与图片对照。</p>${act('openPluginExec','去执行插件',icon('play',14)+'执行插件','primary')}</div>`
+  }else{
+   if(!list.some(a=>a.id===artifactView.compareNext))artifactView.compareNext=list[0].id
+   if(!list.some(a=>a.id===artifactView.compareBase)||artifactView.compareBase===artifactView.compareNext){
+    const nextObj=list.find(a=>a.id===artifactView.compareNext)
+    const sameKind=list.find(a=>a.id!==artifactView.compareNext&&a.kind===nextObj?.kind)
+    artifactView.compareBase=(sameKind||list.find(a=>a.id!==artifactView.compareNext)||list[1]).id
+   }
+   const baseArt=list.find(a=>a.id===artifactView.compareBase)||list[1]
+   const nextArt=list.find(a=>a.id===artifactView.compareNext)||list[0]
+   const pairKey=baseArt.id+':'+nextArt.id
+   if(artifactView.comparePair!==pairKey){
+    artifactView.comparePair=pairKey
+    artifactView.compareFile=''
+   }
+   const cmp=compareArtifactVersions(baseArt,nextArt)
+   const optHtml=cur=>list.map(a=>`<option value="${esc(a.id)}"${a.id===cur?' selected':''}>[${esc(artifactKindMeta(a.kind).shortLabel)}] ${esc(a.name||a.id)}${Number.isSafeInteger(a.version)?' · v'+a.version:''} · ${esc(when(a.createdAt||Date.now()))}</option>`).join('')
+   const statusLabel={added:'新增',removed:'移除',modified:'变化',unchanged:'未变'}
+   const statusCls={added:'create',removed:'removed',modified:'modify',unchanged:'unchanged'}
+   if(artifactView.compareFile&&!cmp.rows.some(r=>r.name===artifactView.compareFile&&(r.diffableText||r.comparableImage))){
+    artifactView.compareFile=''
+   }
+   if(!artifactView.compareFile){
+    const prefNames=[nextArt.previewFile,baseArt.previewFile].filter(n=>typeof n==='string'&&n)
+    const prefMod=prefNames.map(n=>cmp.rows.find(r=>r.name===n&&r.status==='modified'&&(r.diffableText||r.comparableImage))).find(Boolean)
+    const prefAny=prefNames.map(n=>cmp.rows.find(r=>r.name===n&&(r.diffableText||r.comparableImage))).find(Boolean)
+    const autoRow=prefMod||cmp.rows.find(r=>r.status==='modified'&&(r.diffableText||r.comparableImage))||prefAny||cmp.rows.find(r=>r.diffableText||r.comparableImage)
+    if(autoRow)artifactView.compareFile=autoRow.name
+   }
+   let fileDiffHtml=''
+   const selRow=cmp.rows.find(r=>r.name===artifactView.compareFile)
+   if(selRow?.diffableText){
+    const kA=project.id+':'+baseArt.id+':'+selRow.name
+    const kB=project.id+':'+nextArt.id+':'+selRow.name
+    if(artifactTextCache.has(kA)&&artifactTextCache.has(kB)){
+     fileDiffHtml=`<div class="artifactDiffDetail"><div class="fileDiffHead"><strong>内容差异：</strong><code>${esc(selRow.name)}</code></div>${renderDiff(artifactTextCache.get(kA),artifactTextCache.get(kB))}</div>`
+    }else{
+     fileDiffHtml='<p class="quiet">正在读取两个版本的文件内容进行行级比对…</p>'
+     if(!artifactTextCache.has(kA))pendingFetches.push([baseArt.id,selRow.name])
+     if(!artifactTextCache.has(kB))pendingFetches.push([nextArt.id,selRow.name])
+    }
+   }else if(selRow?.comparableImage){
+    fileDiffHtml=`<div class="artifactDiffDetail"><div class="fileDiffHead"><strong>图片并排对比：</strong><code>${esc(selRow.name)}</code></div>
+     <div class="artifactImgCompare">
+      <figure><figcaption>基线：${esc(baseArt.name||baseArt.id)}</figcaption><img src="${artifactFileURL(baseArt.id,selRow.name)}" alt="基线版本"></figure>
+      <figure><figcaption>对比：${esc(nextArt.name||nextArt.id)}</figcaption><img src="${artifactFileURL(nextArt.id,selRow.name)}" alt="对比版本"></figure>
+     </div></div>`
+   }
+   mainHtml=`<div class="artifactComparePickers">
+    <label>基线版本<select id="cmpBaseSelect">${optHtml(baseArt.id)}</select></label>
+    <label>对比版本<select id="cmpNextSelect">${optHtml(nextArt.id)}</select></label>
+   </div>
+   <div class="engSummary">
+    <div class="engFact"><span>变更统计</span><strong>新增 ${cmp.counts.added} · 移除 ${cmp.counts.removed} · 变化 ${cmp.counts.modified} · 未变 ${cmp.counts.unchanged}</strong></div>
+    <div class="engFact"><span>摘要对比</span><div>${cmp.summaryChanged?`<div><small>基线：</small>${esc(baseArt.summary||'无')}</div><div><small>对比：</small>${esc(nextArt.summary||'无')}</div>`:`<span>${esc(nextArt.summary||'摘要一致')}</span>`}</div></div>
+   </div>
+   <div class="artifactDiffList">${cmp.rows.map(r=>`<div class="artifactDiffRow${r.name===artifactView.compareFile?' picked':''}">
+    <span class="opTag ${statusCls[r.status]}">${statusLabel[r.status]}</span>
+    <code>${esc(r.name)}</code>
+    <small>${r.baseFile?formatBytes(r.baseFile.size):'无'} → ${r.nextFile?formatBytes(r.nextFile.size):'无'}</small>
+    ${r.diffableText||r.comparableImage?act('compareArtifactFile','对比该文件内容',r.comparableImage?'对比图片':'行级差异','textbtn',r.name):''}
+   </div>`).join('')}</div>
+   ${fileDiffHtml}`
+  }
+ }else{
+  const filtered=artifactView.kind==='all'?list:list.filter(a=>a.kind===artifactView.kind)
+  const filterTabs=`<div class="pluginCatTabs artifactFilters" role="tablist" aria-label="按成果类型筛选">
+   <button type="button" role="tab" aria-selected="${artifactView.kind==='all'}" class="${artifactView.kind==='all'?'picked':''}" data-action="artifactFilter" data-id="all">全部 (${list.length})</button>
+   ${ARTIFACT_KINDS.map(k=>{
+    const cnt=list.filter(a=>a.kind===k.id).length
+    return `<button type="button" role="tab" aria-selected="${artifactView.kind===k.id}" class="${artifactView.kind===k.id?'picked':''}" data-action="artifactFilter" data-id="${esc(k.id)}">${esc(k.shortLabel)}${cnt?' ('+cnt+')':''}</button>`
+   }).join('')}
+  </div>`
+  if(!filtered.length){
+   artifactView.selectedId=''
+   artifactView.selectedFile=''
+   artifactView.fileForId=''
+   artifactView.htmlMode='sandbox'
+   mainHtml=filterTabs+`<div class="artifactEmpty">${icon('package',24)}<strong>${list.length?'当前分类下暂无成果':'当前项目尚未生成插件成果'}</strong><p class="quiet">${state?.artifactsAvailable===false?'成果模块（artifacts.mjs）尚未加载，就绪后可在此浏览、预览下载与比较成果版本。':'点击上方「执行插件」，选择成员、类型与主题即可产出成果并在此安全预览和下载。'}</p>${act('openPluginExec','执行插件',icon('play',14)+'执行插件','primary')}</div>`
+  }else{
+   const prevId=artifactView.selectedId
+   if(!filtered.some(a=>a.id===artifactView.selectedId))artifactView.selectedId=filtered[0].id
+   const cur=filtered.find(a=>a.id===artifactView.selectedId)||filtered[0]
+   const files=Array.isArray(cur.files)?cur.files:[]
+   const defaultFile=resolveDefaultArtifactFile(cur)
+   // Keep user's explicit file pick on refresh while staying on the same artifact; reset on artifact/filter/project change.
+   const sameArtifact=cur.id===prevId&&cur.id===artifactView.fileForId
+   if(!sameArtifact||!artifactView.selectedFile||!files.some(f=>f.name===artifactView.selectedFile)){
+    artifactView.selectedFile=defaultFile
+    artifactView.fileForId=cur.id
+    artifactView.htmlMode='sandbox'
+   }
+   const curFile=files.find(f=>f.name===artifactView.selectedFile)||null
+   let previewHtml='<p class="quiet">该成果暂无可预览文件。</p>'
+   if(curFile){
+    const modeKind=classifyArtifactPreview(curFile)
+    const fUrl=artifactFileURL(cur.id,curFile.name)
+    if(modeKind==='safe-img'){
+     previewHtml=`<div class="artifactMedia"><img src="${fUrl}" alt="${esc(curFile.name)}"></div>`
+    }else if(modeKind==='video'){
+     previewHtml=`<div class="artifactMedia"><video controls preload="metadata" src="${fUrl}"></video></div>`
+    }else if(modeKind==='audio'){
+     previewHtml=`<div class="artifactMedia"><audio controls src="${fUrl}"></audio></div>`
+    }else if(modeKind==='text'||modeKind==='sandbox-html'){
+     const cKey=project.id+':'+cur.id+':'+curFile.name
+     if(artifactTextCache.has(cKey)){
+      const rawTxt=artifactTextCache.get(cKey)
+      const clipped=rawTxt.length>65536?rawTxt.slice(0,65536)+'\n…（预览已按 64 KiB 上限截断，可点击下载查看完整文件）':rawTxt
+      if(modeKind==='sandbox-html'){
+       const safeDoc=sanitizeHtmlForSandbox(rawTxt)
+       previewHtml=`<div class="artifactSandboxBar">
+        <div class="pluginModeTabs">${act('artifactHtmlMode','空权限沙箱静态预览','沙箱预览',artifactView.htmlMode==='sandbox'?'picked':'','sandbox')}${act('artifactHtmlMode','查看转义 HTML 源码','查看源码',artifactView.htmlMode==='source'?'picked':'','source')}</div>
+        <small>安全隔离：已禁止脚本执行与同源访问</small>
+       </div>
+       ${artifactView.htmlMode==='source'?`<pre class="artifactCode">${esc(clipped)}</pre>`:`<iframe class="artifactSandboxFrame" sandbox="" referrerpolicy="no-referrer" title="${esc(curFile.name)}" srcdoc="${esc(safeDoc)}"></iframe>`}`
+      }else{
+       previewHtml=`<pre class="artifactCode">${esc(clipped)}</pre>`
+      }
+     }else{
+      previewHtml='<p class="quiet">正在安全读取文件内容…</p>'
+      pendingFetches.push([cur.id,curFile.name])
+     }
+    }else{
+     previewHtml=`<div class="artifactBinaryCard">${icon('file',22)}<div><strong>${esc(curFile.name)}</strong><small>${esc(curFile.mime||'application/octet-stream')} · ${formatBytes(curFile.size)}</small><p class="quiet" style="margin:4px 0 0">该二进制文件不支持直接内联渲染，请点击下载在对应本地软件中查看。</p></div>${act('downloadArtifactFile','下载 '+curFile.name,icon('download',14)+'下载文件','primary',cur.id+':'+curFile.name)}</div>`
+    }
+   }
+   mainHtml=filterTabs+`<div class="artifactGrid">
+    <div class="artifactList">${filtered.map(a=>`<button type="button" class="artifactItem${a.id===cur.id?' picked':''}" data-action="selectArtifact" data-id="${esc(a.id)}">
+     <div class="artifactItemHead"><span class="tag done">${esc(artifactKindMeta(a.kind).shortLabel)}</span><strong>${esc(a.name||a.id)}</strong></div>
+     <small>${esc((a.summary||'').slice(0,72))}</small>
+     <div class="artifactItemMeta"><span>${Number.isSafeInteger(a.version)?'v'+a.version+' · ':''}${(a.files||[]).length} 个文件</span><time>${esc(when(a.createdAt||Date.now()))}</time></div>
+    </button>`).join('')}</div>
+    <div class="artifactDetail">
+     <div class="artifactDetailHead">
+      <div><span class="tag done">${esc(artifactKindMeta(cur.kind).label)}</span><h3>${esc(cur.name||cur.id)}</h3><small>${Number.isSafeInteger(cur.version)?'v'+cur.version+' · ':''}${esc(when(cur.createdAt||Date.now()))}</small></div>
+      ${list.length>=2?act('compareThisArtifact','与其他成果版本比较',icon('compare',13)+'版本比较','minor',cur.id):''}
+     </div>
+     ${cur.summary?`<p class="quiet" style="margin:6px 0 10px">${esc(cur.summary)}</p>`:''}
+     <div class="artifactFiles">${files.map(f=>`<div class="artifactFileRow${f.name===curFile?.name?' picked':''}">
+      <button type="button" class="artifactFilePick" data-action="selectArtifactFile" data-id="${esc(f.name)}">${icon('file',14)}<span>${esc(f.name)}</span>${f.name===defaultFile&&files.length>1?'<em class="artifactPreviewTag">预览</em>':''}<small>${formatBytes(f.size)}</small></button>
+      ${act('downloadArtifactFile','下载 '+f.name,icon('download',13)+'下载','textbtn',cur.id+':'+f.name)}
+     </div>`).join('')}</div>
+     <div class="artifactPreview">${previewHtml}</div>
+    </div>
+   </div>`
+  }
+ }
+ modal('成果中心 · '+project.name,topBar+jobBar+mainHtml,act('close','关闭','关闭','minor'),true,'artifacts')
+ if(pendingFetches.length){
+  const pid=project.id
+  const fresh=pendingFetches.filter(([aid,fn])=>{
+   const k=pid+':'+aid+':'+fn
+   if(artifactTextPending.has(k))return false
+   artifactTextPending.add(k)
+   return true
+  })
+  if(fresh.length){
+   Promise.all(fresh.map(([aid,fn])=>fetchArtifactText(aid,fn).catch(err=>{
+    artifactTextCache.set(pid+':'+aid+':'+fn,'读取失败：'+err.message)
+   }).finally(()=>{
+    artifactTextPending.delete(pid+':'+aid+':'+fn)
+   }))).then(()=>{
+    if(project?.id===pid&&dialog.open&&activeModalKind==='artifacts')showArtifactsModal()
+   })
+  }
+ }
+}
+function showPublishBranch(t){
+ const defaultBranch='agenthub/'+t.id.slice(0,8)
+ modal('确认新建本地分支并提交',
+  `<p class="quiet">该操作仅会在已关联的本机 Git 仓库中新建本地分支并提交本次已审批写回的改动，<strong>不会</strong>自动执行 <code>git push</code> 或修改远端仓库。</p>
+  <div class="engPath currentWs">${esc(t.workspace||t.engineering||project.workspace||'')}</div>
+  <label>新建本地分支名称<input id="branchNameInput" type="text" maxlength="80" value="${esc(defaultBranch)}" placeholder="agenthub/feature-name" autocomplete="off" spellcheck="false"></label>
+  <label class="checkbox"><input type="checkbox" id="branchConfirmCheck"><strong>我已显式确认：仅在本地新建分支提交本次已审批成果（不推送远端）</strong></label>
+  <p class="problem" id="branchErr" hidden></p>`,
+  act('close','取消','取消','minor')+act('confirmPublishBranch','确认新建本地分支并提交',icon('branch',14)+'确认新建分支并提交','primary',t.id),
+  false,'branch')
+ $('#branchNameInput')?.focus()
+}
+function showRollbackBranch(t){
+ const br=extractBranchRecord(t,branchRecords,project?.id)
+ modal('确认回退本地分支提交',
+  `<p class="quiet">确定要回退本次已提交的本地分支并恢复到发布前状态吗？此操作仅作用于本机 Git 仓库，不会影响远端分支。</p>
+  <div class="engSummary">
+   <div class="engFact"><span>目标分支</span><strong><code>${esc(br?.branch||'未知分支')}</code></strong></div>
+   ${br?.commit?`<div class="engFact"><span>提交哈希</span><strong><code>${esc(br.commit)}</code></strong></div>`:''}
+   <div class="engFact"><span>本地工程</span><strong>${esc(t.workspace||t.engineering||project.workspace||'')}</strong></div>
+  </div>
+  <label class="checkbox"><input type="checkbox" id="rollbackConfirmCheck"><strong>我已显式确认：回退该本地分支提交</strong></label>
+  <p class="problem" id="branchErr" hidden></p>`,
+  act('close','取消','取消','minor')+act('confirmRollbackBranch','确认回退本地分支',icon('back',14)+'确认回退本地分支','primary dangerBtn',t.id),
+  false,'branch')
+}
 
 
 function autonomousSteps(t){

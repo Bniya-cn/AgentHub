@@ -1,4 +1,4 @@
-import {createServer} from 'node:http'
+import {createServer,request as httpRequest} from 'node:http'
 import {spawn} from 'node:child_process'
 import {randomBytes,randomUUID} from 'node:crypto'
 import {mkdirSync,readdirSync,readFileSync,writeFileSync,lstatSync,statSync,realpathSync,rmSync} from 'node:fs'
@@ -6,6 +6,7 @@ import {homedir} from 'node:os'
 import {join,resolve,relative,dirname,extname,sep,isAbsolute,parse} from 'node:path'
 import {windows,windowsCommand,stopProcess} from './platform.mjs'
 import {inspectEgo,buildEgoFinishScript,parseEgoOutput} from './ego.mjs'
+import {detectFramework,prepareFrameworkPreview} from './framework.mjs'
 
 const SAFE_ID_RE=/^[a-z0-9][a-z0-9._-]{0,79}$/i
 const LOCAL_ORIGIN_RE=/^http:\/\/127\.0\.0\.1:\d+$/
@@ -24,6 +25,7 @@ const MAX_COPY_FILES=4000
 const MAX_COPY_BYTES=64*1024*1024
 const MAX_FILE_BYTES=8*1024*1024
 const MAX_CHANGE_BYTES=4*1024*1024
+const MAX_PROXY_BODY_BYTES=16*1024*1024
 
 const STATIC_MIME=new Map([
   ['.html','text/html; charset=utf-8'],
@@ -52,7 +54,8 @@ const STATIC_MIME=new Map([
   ['.wav','audio/wav'],
   ['.ogg','audio/ogg'],
   ['.mp4','video/mp4'],
-  ['.webm','video/webm']
+  ['.webm','video/webm'],
+  ['.wasm','application/wasm']
 ])
 
 const BLOCKED_DIR_NAMES=new Set([
@@ -453,7 +456,7 @@ function mount(){
     }
   });
 }
-if(document.documentElement)mount();
+if(document.documentElement&&document.readyState!=='loading')mount();
 else document.addEventListener('DOMContentLoaded',mount,{once:true});
 })();`
 }
@@ -473,12 +476,259 @@ function injectPickerIntoHtml(html,opts){
   return html+tag
 }
 
+const STRIP_PROXY_RES_HEADERS=new Set([
+  'connection','keep-alive','proxy-authenticate','proxy-authorization','te','trailer','transfer-encoding','upgrade',
+  'content-length','content-encoding','content-security-policy','x-frame-options',
+  'cache-control','x-content-type-options','referrer-policy','cross-origin-resource-policy'
+])
+
+function validatePreviewRequest(req,res,{expectedHost,origin,csp}){
+  res.setHeader('Cache-Control','no-store')
+  res.setHeader('X-Content-Type-Options','nosniff')
+  res.setHeader('Referrer-Policy','no-referrer')
+  res.setHeader('Cross-Origin-Resource-Policy','same-origin')
+  res.setHeader('Content-Security-Policy',csp)
+
+  const deny=(code,msg)=>{
+    if(!res.headersSent){
+      res.writeHead(code,{'Content-Type':'text/plain; charset=utf-8'})
+    }
+    res.end(req.method==='HEAD'?'':msg)
+    return null
+  }
+  if(req.headers.host!==expectedHost)return deny(403,'Forbidden Host')
+  if(req.headers.origin&&req.headers.origin!==origin)return deny(403,'Forbidden Origin')
+  if(req.headers['sec-fetch-site']==='cross-site')return deny(403,'Forbidden Cross-Site Request')
+  if(req.method!=='GET'&&req.method!=='HEAD'){
+    res.setHeader('Allow','GET, HEAD')
+    return deny(405,'Method Not Allowed')
+  }
+  const rawUrl=req.url||'/'
+  if(rawUrl.length>2048)return deny(414,'URI Too Long')
+  // Reject absolute-URI and protocol-relative proxy requests so the server can never act as an open proxy.
+  if(!rawUrl.startsWith('/')||rawUrl.startsWith('//'))return deny(403,'Forbidden Path')
+  const rawPath=rawUrl.split(/[?#]/,1)[0]||'/'
+  // Reject raw encoded traversal, null bytes, and backslash tricks before decoding.
+  if(/\\|\x00|%00|%2e|%2f|%5c/i.test(rawPath)||rawPath.split('/').some(s=>s==='..'))return deny(403,'Forbidden Path')
+
+  let decodedPath
+  try{decodedPath=decodeURIComponent(rawPath)}catch{return deny(400,'Bad Request')}
+  if(/[\x00-\x1f\\:]/.test(decodedPath))return deny(403,'Forbidden Path')
+
+  const tail=rawUrl.slice(rawPath.length)
+  const rawQuery=tail.startsWith('?')?tail.split('#',1)[0]:''
+  return {rawUrl,rawPath,rawQuery,decodedPath,deny}
+}
+
+function createStaticPreviewServer({serveDir,normEntry,encodedEntry,frameworkMode=false,injectPicker,nonce,effectiveParent,csp,getOriginInfo}){
+  const server=createServer((req,res)=>{
+    const {expectedHost,origin}=getOriginInfo()
+    const checked=validatePreviewRequest(req,res,{expectedHost,origin,csp})
+    if(!checked)return
+    const {decodedPath,deny}=checked
+
+    let rel
+    if(frameworkMode){
+      if(decodedPath==='/'||decodedPath==='/index.html'){
+        rel='index.html'
+      }else if(normEntry.includes('/')&&decodedPath==='/'+normEntry){
+        res.writeHead(302,{Location:'/'})
+        res.end()
+        return
+      }else{
+        rel=decodedPath.replace(/^\/+/,'')
+        if(rel.endsWith('/'))rel+='index.html'
+      }
+    }else{
+      if(decodedPath==='/'){
+        if(!normEntry.includes('/')){
+          rel=normEntry
+        }else{
+          res.writeHead(302,{Location:'/'+encodedEntry})
+          res.end()
+          return
+        }
+      }else{
+        rel=decodedPath.replace(/^\/+/,'')
+        if(rel.endsWith('/'))rel+='index.html'
+      }
+    }
+    const segments=rel.split('/')
+    if(!segments.length||segments.some(seg=>!seg||isSensitiveSegment(seg)))return deny(403,'Forbidden Resource')
+
+    const ext=extname(rel).toLowerCase()
+    const mime=STATIC_MIME.get(ext)
+    if(!mime)return deny(403,'Unsupported File Type')
+
+    const full=resolve(serveDir,rel)
+    if(!full.startsWith(serveDir+sep))return deny(403,'Forbidden Path')
+    if(hasSymlinkAncestor(serveDir,full))return deny(403,'Forbidden Link')
+
+    const st=lstatSync(full,{throwIfNoEntry:false})
+    if(!st)return deny(404,'Not Found')
+    if(st.isSymbolicLink()||!st.isFile()||st.nlink!==1)return deny(403,'Forbidden Link')
+    let real
+    try{real=realpathSync(full)}catch{return deny(403,'Forbidden Link')}
+    if(real!==full||!real.startsWith(serveDir+sep))return deny(403,'Forbidden Link')
+    if(st.size>MAX_FILE_BYTES)return deny(413,'Payload Too Large')
+
+    let bodyBuf
+    try{
+      if((ext==='.html'||ext==='.htm')&&injectPicker){
+        const rawHtml=readFileSync(full,'utf8')
+        bodyBuf=Buffer.from(injectPickerIntoHtml(rawHtml,{nonce,entry:normEntry,parentOrigin:effectiveParent}),'utf8')
+      }else{
+        bodyBuf=readFileSync(full)
+      }
+    }catch{
+      return deny(500,'Read Error')
+    }
+    res.writeHead(200,{'Content-Type':mime,'Content-Length':bodyBuf.length})
+    res.end(req.method==='HEAD'?undefined:bodyBuf)
+  })
+  server.on('upgrade',(_req,socket)=>socket.destroy())
+  return server
+}
+
+function createFrameworkGatewayServer({upstreamPort,normEntry,injectPicker,nonce,effectiveParent,csp,getOriginInfo}){
+  const upstreamOrigin='http://127.0.0.1:'+upstreamPort
+  const server=createServer((req,res)=>{
+    const {expectedHost,origin}=getOriginInfo()
+    const checked=validatePreviewRequest(req,res,{expectedHost,origin,csp})
+    if(!checked)return
+    const {rawPath,rawQuery,decodedPath,deny}=checked
+
+    // Redirect virtual index.html or subdir/index.html entries cleanly to the framework app root '/'.
+    if(decodedPath==='/index.html'||(normEntry.includes('/')&&decodedPath==='/'+normEntry)){
+      res.writeHead(302,{Location:'/'})
+      res.end()
+      return
+    }
+    if(decodedPath!=='/'){
+      const trimmed=decodedPath.slice(1).replace(/\/$/,'')
+      const segments=trimmed.split('/')
+      if(!segments.length||segments.some(seg=>!seg||isSensitiveSegment(seg)))return deny(403,'Forbidden Resource')
+    }
+    // Block external URL targets on Next.js image optimizer route to prevent local SSRF/open-proxy abuse.
+    if(decodedPath==='/_next/image'&&rawQuery){
+      const sp=new URLSearchParams(rawQuery.slice(1))
+      const imgUrl=sp.get('url')||''
+      if(imgUrl&&(!imgUrl.startsWith('/')||imgUrl.startsWith('//')||/\\|\x00/.test(imgUrl))){
+        return deny(403,'Forbidden Image Target')
+      }
+    }
+
+    const upHeaders={
+      host:'127.0.0.1:'+upstreamPort,
+      accept:typeof req.headers.accept==='string'?req.headers.accept.slice(0,512):'*/*',
+      'accept-encoding':'identity',
+      connection:'close'
+    }
+    if(typeof req.headers['accept-language']==='string'){
+      upHeaders['accept-language']=req.headers['accept-language'].slice(0,256)
+    }
+    for(const h of ['rsc','next-router-state-tree','next-router-prefetch','next-url']){
+      if(typeof req.headers[h]==='string'&&req.headers[h].length<=2048){
+        upHeaders[h]=req.headers[h]
+      }
+    }
+
+    let settled=false
+    const upReq=httpRequest({
+      host:'127.0.0.1',
+      port:upstreamPort,
+      method:req.method,
+      path:rawPath+rawQuery,
+      agent:false,
+      headers:upHeaders,
+      timeout:15000
+    },upRes=>{
+      const chunks=[]
+      let total=0
+      upRes.on('data',chunk=>{
+        if(settled)return
+        total+=chunk.length
+        if(total>MAX_PROXY_BODY_BYTES){
+          settled=true
+          upRes.destroy()
+          deny(502,'Upstream Payload Too Large')
+          return
+        }
+        chunks.push(chunk)
+      })
+      upRes.on('end',()=>{
+        if(settled)return
+        settled=true
+        const outHeaders={}
+        for(const [k,v] of Object.entries(upRes.headers||{})){
+          if(v===undefined)continue
+          const lk=k.toLowerCase()
+          if(STRIP_PROXY_RES_HEADERS.has(lk))continue
+          if(lk==='location'){
+            const rawLoc=Array.isArray(v)?String(v[0]||''):String(v)
+            if(!rawLoc||/[\x00-\x1f\r\n]/.test(rawLoc)){
+              deny(502,'Blocked Invalid Redirect')
+              return
+            }
+            if(rawLoc.startsWith('/')&&!rawLoc.startsWith('//')){
+              outHeaders.location=rawLoc
+              continue
+            }
+            let parsedLoc=null
+            try{parsedLoc=new URL(rawLoc)}catch{}
+            if(parsedLoc&&parsedLoc.origin===upstreamOrigin){
+              outHeaders.location=parsedLoc.pathname+parsedLoc.search
+              continue
+            }
+            // Refuse external redirects so the local gateway cannot be abused as an open redirector.
+            deny(502,'Blocked External Redirect')
+            return
+          }
+          outHeaders[lk]=v
+        }
+        let bodyBuf=Buffer.concat(chunks)
+        const contentType=String(upRes.headers?.['content-type']||'')
+        if(req.method==='GET'&&injectPicker&&/^text\/html(?:;|$)/i.test(contentType.trim())){
+          if(bodyBuf.length>MAX_FILE_BYTES){
+            deny(502,'Upstream HTML Too Large')
+            return
+          }
+          const injected=injectPickerIntoHtml(bodyBuf.toString('utf8'),{nonce,entry:normEntry,parentOrigin:effectiveParent})
+          bodyBuf=Buffer.from(injected,'utf8')
+        }
+        outHeaders['content-length']=bodyBuf.length
+        res.writeHead(upRes.statusCode||200,outHeaders)
+        res.end(req.method==='HEAD'?undefined:bodyBuf)
+      })
+      upRes.on('error',()=>{
+        if(!settled){settled=true;deny(502,'Upstream Read Error')}
+      })
+    })
+    upReq.on('timeout',()=>{
+      upReq.destroy()
+      if(!settled){settled=true;deny(504,'Upstream Timeout')}
+    })
+    upReq.on('error',()=>{
+      if(!settled){settled=true;deny(502,'Upstream Preview Unavailable')}
+    })
+    req.on('close',()=>{
+      if(!res.writableEnded)upReq.destroy()
+    })
+    upReq.end()
+  })
+  server.on('upgrade',(_req,socket)=>socket.destroy())
+  return server
+}
+
 export class VisualPreview{
   entries=new Map()
-  constructor(root,{timeoutMs=900000,parentOrigin=null,onChange=null}={}){
+  pending=new Map()
+  constructor(root,{timeoutMs=900000,parentOrigin=null,onChange=null,buildTimeoutMs=120000,bootTimeoutMs=30000}={}){
     if(typeof root!=='string'||!root.trim())throw Error('请提供有效的 AgentHub 数据根目录。')
     this.root=root
     this.timeoutMs=Math.min(3600000,Math.max(5000,Number(timeoutMs)||900000))
+    this.buildTimeoutMs=Math.min(300000,Math.max(2000,Number(buildTimeoutMs)||120000))
+    this.bootTimeoutMs=Math.min(120000,Math.max(2000,Number(bootTimeoutMs)||30000))
     this.parentOrigin=typeof parentOrigin==='string'&&LOCAL_ORIGIN_RE.test(parentOrigin)?parentOrigin:''
     this.onChange=typeof onChange==='function'?onChange:null
   }
@@ -494,13 +744,14 @@ export class VisualPreview{
       port:e.port,
       entry:e.entry,
       startedAt:e.startedAt,
-      expiresAt:e.expiresAt
+      expiresAt:e.expiresAt,
+      ...(e.framework?{framework:e.framework}:{})
     }
   }
   workDirOf(projectId){
     return this.entries.get(projectId)?.workDir||''
   }
-  async start({projectId,repoDir,entry='index.html',changes=[],injectPicker=true,parentOrigin=null}={}){
+  async start({projectId,repoDir,entry='index.html',changes=[],injectPicker=true,parentOrigin=null,signal=null}={}){
     const safeProject=validateSafeId(projectId,'项目标识')
     if(typeof repoDir!=='string'||!isAbsolute(repoDir)||!statSync(repoDir,{throwIfNoEntry:false})?.isDirectory()){
       throw Error('工程目录无效或不存在，请提供本机绝对路径。')
@@ -515,108 +766,92 @@ export class VisualPreview{
     const rawEntry=entry===undefined||entry===null?'index.html':entry
     const normEntry=normalizeRelativeAssetPath(rawEntry,{requireHtml:true,label:'预览入口文件'})
     const effectiveParent=typeof parentOrigin==='string'&&LOCAL_ORIGIN_RE.test(parentOrigin)?parentOrigin:this.parentOrigin
+    if(signal?.aborted)throw Error('预览启动已取消')
 
     this.stop(safeProject)
 
+    const startAc=new AbortController()
+    const onCallerAbort=()=>startAc.abort()
+    signal?.addEventListener('abort',onCallerAbort,{once:true})
+    this.pending.set(safeProject,startAc)
+
+    const framework=detectFramework(realRepo,normEntry)
     const sandboxRoot=join(realRoot,safeProject,'visual-previews','vp-'+randomUUID().slice(0,8))
-    const workDir=join(sandboxRoot,'work')
     let server=null
+    let child=null
+    let realWorkDir=''
     try{
-      mkdirSync(workDir,{recursive:true,mode:0o700})
-      const realWorkDir=realpathSync(workDir)
-      // Snapshot eligible static assets into an isolated copy before applying candidate changes.
-      copyStaticProject(realRepo,realWorkDir)
-      applyPreviewChanges(realWorkDir,changes)
-
-      const entryFull=resolve(realWorkDir,normEntry)
-      if(!entryFull.startsWith(realWorkDir+sep)||hasSymlinkAncestor(realWorkDir,entryFull)){
-        throw Error('预览入口路径无效或包含符号链接：'+normEntry)
-      }
-      const entryStat=lstatSync(entryFull,{throwIfNoEntry:false})
-      if(!entryStat||entryStat.isSymbolicLink()||!entryStat.isFile()||entryStat.nlink!==1){
-        throw Error('临时副本中找不到可用的 HTML 入口文件：'+normEntry)
-      }
-
       const nonce=randomBytes(16).toString('hex')
       const encodedEntry=normEntry.split('/').map(encodeURIComponent).join('/')
       const frameAncestors=effectiveParent||'http://127.0.0.1:*'
       const csp="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors "+frameAncestors
+      const originInfo={expectedHost:'',origin:''}
 
-      let expectedHost='',origin=''
-      server=createServer((req,res)=>{
-        res.setHeader('Cache-Control','no-store')
-        res.setHeader('X-Content-Type-Options','nosniff')
-        res.setHeader('Referrer-Policy','no-referrer')
-        res.setHeader('Cross-Origin-Resource-Policy','same-origin')
-        res.setHeader('Content-Security-Policy',csp)
-
-        const deny=(code,msg)=>{
-          res.writeHead(code,{'Content-Type':'text/plain; charset=utf-8'})
-          res.end(req.method==='HEAD'?'':msg)
-        }
-        if(req.headers.host!==expectedHost)return deny(403,'Forbidden Host')
-        if(req.headers.origin&&req.headers.origin!==origin)return deny(403,'Forbidden Origin')
-        if(req.headers['sec-fetch-site']==='cross-site')return deny(403,'Forbidden Cross-Site Request')
-        if(req.method!=='GET'&&req.method!=='HEAD'){
-          res.setHeader('Allow','GET, HEAD')
-          return deny(405,'Method Not Allowed')
-        }
-        const rawUrl=req.url||'/'
-        if(rawUrl.length>2048)return deny(414,'URI Too Long')
-        const rawPath=rawUrl.split(/[?#]/,1)[0]||'/'
-        // Reject raw encoded traversal, null bytes, and backslash tricks before decoding.
-        if(/\\|\x00|%00|%2e|%2f|%5c/i.test(rawPath)||rawPath.split('/').some(s=>s==='..'))return deny(403,'Forbidden Path')
-
-        let decodedPath
-        try{decodedPath=decodeURIComponent(rawPath)}catch{return deny(400,'Bad Request')}
-        if(/[\x00-\x1f\\:]/.test(decodedPath))return deny(403,'Forbidden Path')
-
-        let rel
-        if(decodedPath==='/'){
-          if(!normEntry.includes('/')){
-            rel=normEntry
-          }else{
-            res.writeHead(302,{Location:'/'+encodedEntry})
-            res.end()
-            return
-          }
+      if(framework){
+        const prepared=await prepareFrameworkPreview({
+          realRepo,
+          sandboxRoot,
+          framework,
+          changes,
+          signal:startAc.signal,
+          buildTimeoutMs:this.buildTimeoutMs,
+          bootTimeoutMs:this.bootTimeoutMs
+        })
+        realWorkDir=prepared.workDir
+        child=prepared.child
+        if(prepared.mode==='static-dir'){
+          server=createStaticPreviewServer({
+            serveDir:prepared.serveDir,
+            normEntry,
+            encodedEntry,
+            frameworkMode:true,
+            injectPicker,
+            nonce,
+            effectiveParent,
+            csp,
+            getOriginInfo:()=>originInfo
+          })
         }else{
-          rel=decodedPath.replace(/^\/+/,'')
-          if(rel.endsWith('/'))rel+='index.html'
+          server=createFrameworkGatewayServer({
+            upstreamPort:prepared.upstreamPort,
+            normEntry,
+            injectPicker,
+            nonce,
+            effectiveParent,
+            csp,
+            getOriginInfo:()=>originInfo
+          })
         }
-        const segments=rel.split('/')
-        if(!segments.length||segments.some(seg=>!seg||isSensitiveSegment(seg)))return deny(403,'Forbidden Resource')
+      }else{
+        const workDir=join(sandboxRoot,'work')
+        mkdirSync(workDir,{recursive:true,mode:0o700})
+        realWorkDir=realpathSync(workDir)
+        // Snapshot eligible static assets into an isolated copy before applying candidate changes.
+        copyStaticProject(realRepo,realWorkDir)
+        applyPreviewChanges(realWorkDir,changes)
 
-        const ext=extname(rel).toLowerCase()
-        const mime=STATIC_MIME.get(ext)
-        if(!mime)return deny(403,'Unsupported File Type')
-
-        const full=resolve(realWorkDir,rel)
-        if(!full.startsWith(realWorkDir+sep))return deny(403,'Forbidden Path')
-        if(hasSymlinkAncestor(realWorkDir,full))return deny(403,'Forbidden Link')
-
-        const st=lstatSync(full,{throwIfNoEntry:false})
-        if(!st)return deny(404,'Not Found')
-        if(st.isSymbolicLink()||!st.isFile()||st.nlink!==1)return deny(403,'Forbidden Link')
-        let real
-        try{real=realpathSync(full)}catch{return deny(403,'Forbidden Link')}
-        if(real!==full||!real.startsWith(realWorkDir+sep))return deny(403,'Forbidden Link')
-        if(st.size>MAX_FILE_BYTES)return deny(413,'Payload Too Large')
-
-        let bodyBuf
-        try{
-          if((ext==='.html'||ext==='.htm')&&injectPicker){
-            const rawHtml=readFileSync(full,'utf8')
-            bodyBuf=Buffer.from(injectPickerIntoHtml(rawHtml,{nonce,entry:normEntry,parentOrigin:effectiveParent}),'utf8')
-          }else{
-            bodyBuf=readFileSync(full)
-          }
-        }catch{
-          return deny(500,'Read Error')
+        const entryFull=resolve(realWorkDir,normEntry)
+        if(!entryFull.startsWith(realWorkDir+sep)||hasSymlinkAncestor(realWorkDir,entryFull)){
+          throw Error('预览入口路径无效或包含符号链接：'+normEntry)
         }
-        res.writeHead(200,{'Content-Type':mime,'Content-Length':bodyBuf.length})
-        res.end(req.method==='HEAD'?undefined:bodyBuf)
-      })
+        const entryStat=lstatSync(entryFull,{throwIfNoEntry:false})
+        if(!entryStat||entryStat.isSymbolicLink()||!entryStat.isFile()||entryStat.nlink!==1){
+          throw Error('临时副本中找不到可用的 HTML 入口文件：'+normEntry)
+        }
+        server=createStaticPreviewServer({
+          serveDir:realWorkDir,
+          normEntry,
+          encodedEntry,
+          frameworkMode:false,
+          injectPicker,
+          nonce,
+          effectiveParent,
+          csp,
+          getOriginInfo:()=>originInfo
+        })
+      }
+
+      if(startAc.signal.aborted)throw Error('预览启动已取消')
 
       await new Promise((resolveListen,rejectListen)=>{
         server.once('error',rejectListen)
@@ -626,42 +861,72 @@ export class VisualPreview{
         })
       })
 
+      if(startAc.signal.aborted)throw Error('预览启动已取消')
+
       const addr=server.address()
       const port=addr.port
-      expectedHost='127.0.0.1:'+port
-      origin='http://'+expectedHost
-      const url=origin+'/'+encodedEntry
+      originInfo.expectedHost='127.0.0.1:'+port
+      originInfo.origin='http://'+originInfo.expectedHost
+      const url=framework?(originInfo.origin+'/'):(originInfo.origin+'/'+encodedEntry)
       const startedAt=Date.now()
 
       const entryObj={
         projectId:safeProject,
         status:'running',
         url,
-        origin,
+        origin:originInfo.origin,
         nonce,
         port,
         entry:normEntry,
         startedAt,
         expiresAt:startedAt+this.timeoutMs,
         server,
+        child,
+        framework,
         sandboxRoot,
         workDir:realWorkDir,
         timer:null
       }
       entryObj.timer=setTimeout(()=>{this.stop(safeProject)},this.timeoutMs)
       entryObj.timer.unref()
+      if(child){
+        child.once('close',()=>{
+          if(this.entries.get(safeProject)===entryObj)this.stop(safeProject)
+        })
+      }
       this.entries.set(safeProject,entryObj)
       this.onChange?.()
-      return {url,origin,nonce,port,entry:normEntry,status:'running',projectId:safeProject}
+      return {
+        url,origin:originInfo.origin,nonce,port,entry:normEntry,status:'running',projectId:safeProject,
+        ...(framework?{framework}:{})
+      }
     }catch(err){
       if(server){
         try{server.closeAllConnections?.();server.close()}catch{}
       }
+      if(child){
+        stopProcess(child)
+        if(child.exitCode===null&&!child.signalCode){
+          await new Promise(done=>{
+            const t=setTimeout(done,600)
+            t.unref()
+            child.once('close',()=>{clearTimeout(t);done()})
+          })
+        }
+      }
       try{rmSync(sandboxRoot,{recursive:true,force:true})}catch{}
       throw err
+    }finally{
+      signal?.removeEventListener('abort',onCallerAbort)
+      if(this.pending.get(safeProject)===startAc)this.pending.delete(safeProject)
     }
   }
   stop(projectId){
+    const pendingAc=this.pending.get(projectId)
+    if(pendingAc){
+      this.pending.delete(projectId)
+      pendingAc.abort()
+    }
     const entry=this.entries.get(projectId)
     if(!entry)return {status:'stopped'}
     this.entries.delete(projectId)
@@ -673,11 +938,24 @@ export class VisualPreview{
       entry.server?.close()
     }catch{}
     entry.server=null
+    const child=entry.child
+    entry.child=null
+    if(child){
+      stopProcess(child)
+      child.once('close',()=>{
+        try{rmSync(entry.sandboxRoot,{recursive:true,force:true})}catch{}
+      })
+    }
     try{rmSync(entry.sandboxRoot,{recursive:true,force:true})}catch{}
     this.onChange?.()
     return {status:'stopped',projectId:entry.projectId}
   }
   stopAll(){
+    for(const id of [...this.pending.keys()]){
+      const ac=this.pending.get(id)
+      this.pending.delete(id)
+      ac?.abort()
+    }
     for(const id of [...this.entries.keys()])this.stop(id)
   }
 }
@@ -732,11 +1010,129 @@ export function validateAssertions(assertions){
   return normalized
 }
 
-export function buildVisualEgoScript({url,assertions=[],taskName='agenthub-visual',shots={}}={}){
+function rejectForbiddenKeys(obj){
+  for(const badKey of FORBIDDEN_ASSERT_KEYS){
+    if(Object.hasOwn(obj,badKey)&&obj[badKey]!==undefined){
+      throw Error('禁止传入自定义脚本或命令字段：'+badKey)
+    }
+  }
+}
+
+export function validateVisualChecks(checks){
+  const defaults={
+    runtimeErrors:{enabled:false,consoleErrors:false},
+    failedRequests:{enabled:false,minStatus:400,ignoreFavicon:true},
+    layout:{enabled:false,maxHorizontalOverflow:2,checkBrokenImages:true,selectors:[],checkOverlap:false,viewport:null}
+  }
+  if(checks===undefined||checks===null)return defaults
+  if(!isPlainObject(checks))throw Error('通用页面验收配置 checks 必须为对象。')
+  rejectForbiddenKeys(checks)
+
+  // Runtime errors config (pageerror + optional console.error).
+  const rtRaw=checks.runtimeErrors
+  let runtimeErrors=defaults.runtimeErrors
+  if(rtRaw!==undefined&&rtRaw!==null){
+    if(typeof rtRaw==='boolean'){
+      runtimeErrors={enabled:rtRaw,consoleErrors:rtRaw}
+    }else if(isPlainObject(rtRaw)){
+      rejectForbiddenKeys(rtRaw)
+      if(rtRaw.enabled!==undefined&&typeof rtRaw.enabled!=='boolean')throw Error('运行错误配置 runtimeErrors.enabled 必须为布尔值。')
+      if(rtRaw.consoleErrors!==undefined&&typeof rtRaw.consoleErrors!=='boolean')throw Error('运行错误配置 runtimeErrors.consoleErrors 必须为布尔值。')
+      const enabled=rtRaw.enabled!==false
+      runtimeErrors={enabled,consoleErrors:enabled&&rtRaw.consoleErrors!==false}
+    }else{
+      throw Error('运行错误配置 runtimeErrors 必须为布尔值或对象。')
+    }
+  }
+
+  // Failed requests config (requestfailed + HTTP error responses).
+  const reqRaw=checks.failedRequests
+  let failedRequests=defaults.failedRequests
+  if(reqRaw!==undefined&&reqRaw!==null){
+    if(typeof reqRaw==='boolean'){
+      failedRequests={enabled:reqRaw,minStatus:400,ignoreFavicon:true}
+    }else if(isPlainObject(reqRaw)){
+      rejectForbiddenKeys(reqRaw)
+      if(reqRaw.enabled!==undefined&&typeof reqRaw.enabled!=='boolean')throw Error('失败请求配置 failedRequests.enabled 必须为布尔值。')
+      if(reqRaw.ignoreFavicon!==undefined&&typeof reqRaw.ignoreFavicon!=='boolean')throw Error('失败请求配置 failedRequests.ignoreFavicon 必须为布尔值。')
+      let minStatus=400
+      if(reqRaw.minStatus!==undefined){
+        if(!Number.isInteger(reqRaw.minStatus)||reqRaw.minStatus<400||reqRaw.minStatus>599){
+          throw Error('失败请求状态码阈值 minStatus 必须为 400 至 599 的整数。')
+        }
+        minStatus=reqRaw.minStatus
+      }
+      failedRequests={enabled:reqRaw.enabled!==false,minStatus,ignoreFavicon:reqRaw.ignoreFavicon!==false}
+    }else{
+      throw Error('失败请求配置 failedRequests 必须为布尔值或对象。')
+    }
+  }
+
+  // Layout regression config (horizontal overflow, broken images, viewport bounds, overlap).
+  const layRaw=checks.layout
+  let layout=defaults.layout
+  if(layRaw!==undefined&&layRaw!==null){
+    if(typeof layRaw==='boolean'){
+      layout={enabled:layRaw,maxHorizontalOverflow:2,checkBrokenImages:true,selectors:[],checkOverlap:false,viewport:null}
+    }else if(isPlainObject(layRaw)){
+      rejectForbiddenKeys(layRaw)
+      if(layRaw.enabled!==undefined&&typeof layRaw.enabled!=='boolean')throw Error('布局检查配置 layout.enabled 必须为布尔值。')
+      if(layRaw.checkBrokenImages!==undefined&&typeof layRaw.checkBrokenImages!=='boolean')throw Error('布局检查配置 layout.checkBrokenImages 必须为布尔值。')
+      if(layRaw.checkOverlap!==undefined&&typeof layRaw.checkOverlap!=='boolean')throw Error('布局检查配置 layout.checkOverlap 必须为布尔值。')
+      let maxHorizontalOverflow=2
+      if(layRaw.maxHorizontalOverflow!==undefined){
+        if(typeof layRaw.maxHorizontalOverflow!=='number'||!Number.isFinite(layRaw.maxHorizontalOverflow)||layRaw.maxHorizontalOverflow<0||layRaw.maxHorizontalOverflow>200){
+          throw Error('布局横向溢出容差 maxHorizontalOverflow 必须为 0 至 200 的数字。')
+        }
+        maxHorizontalOverflow=layRaw.maxHorizontalOverflow
+      }
+      const selectors=[]
+      if(layRaw.selectors!==undefined){
+        if(!Array.isArray(layRaw.selectors)||layRaw.selectors.length>10){
+          throw Error('布局检查 selectors 须为最多 10 个有效 CSS 选择器。')
+        }
+        for(const s of layRaw.selectors){
+          const clean=typeof s==='string'?s.trim():''
+          if(!clean||clean.length>300||/[\x00-\x1f]/.test(clean)){
+            throw Error('布局检查 selectors 包含无效 CSS 选择器。')
+          }
+          selectors.push(clean)
+        }
+      }
+      let viewport=null
+      if(layRaw.viewport!==undefined&&layRaw.viewport!==null){
+        if(!isPlainObject(layRaw.viewport)){
+          throw Error('布局视口 viewport 必须为对象。')
+        }
+        rejectForbiddenKeys(layRaw.viewport)
+        const w=layRaw.viewport.width,h=layRaw.viewport.height
+        if(!Number.isInteger(w)||w<320||w>3840||!Number.isInteger(h)||h<240||h>2160){
+          throw Error('布局视口 viewport 须包含有效的 width（320-3840）与 height（240-2160）。')
+        }
+        viewport={width:w,height:h}
+      }
+      layout={
+        enabled:layRaw.enabled!==false,
+        maxHorizontalOverflow,
+        checkBrokenImages:layRaw.checkBrokenImages!==false,
+        selectors,
+        checkOverlap:Boolean(layRaw.checkOverlap),
+        viewport
+      }
+    }else{
+      throw Error('布局检查配置 layout 必须为布尔值或对象。')
+    }
+  }
+
+  return {runtimeErrors,failedRequests,layout}
+}
+
+export function buildVisualEgoScript({url,assertions=[],checks=null,taskName='agenthub-visual',shots={}}={}){
   if(typeof url!=='string'||!LOCAL_PREVIEW_URL_RE.test(url)){
     throw Error('自动页面验收仅允许访问本机 127.0.0.1 预览地址。')
   }
   const normAssertions=validateAssertions(assertions)
+  const normChecks=validateVisualChecks(checks)
   const safeName=String(taskName||'agenthub-visual').replace(/[^a-z0-9._-]/gi,'-').slice(0,48)||'agenthub-visual'
   const cleanShots={}
   if(shots&&typeof shots==='object'){
@@ -747,7 +1143,7 @@ export function buildVisualEgoScript({url,assertions=[],taskName='agenthub-visua
       cleanShots.page=shots.page
     }
   }
-  const cfg=JSON.stringify({url,assertions:normAssertions,shots:cleanShots})
+  const cfg=JSON.stringify({url,assertions:normAssertions,checks:normChecks,shots:cleanShots})
   // Controlled Ego v2.2.1 script: parameters are serialized as JSON data only, never interpolated as code, and task.finish runs in a separate invocation.
   return `const cfg=${cfg};
 const task=await taskSpace(${JSON.stringify(safeName)});
@@ -755,10 +1151,61 @@ const taskId=[task&&task.spaceId,task&&task.id,task&&task.taskId].map(v=>typeof 
 if(taskId>0)console.log(${JSON.stringify(EGO_TASK_MARK)}+taskId);
 const result={taskId,spaceId:taskId,ok:false,preset:'visual',title:'',textLength:0,observed:{steps:[]},checks:[],error:''};
 const pageErrors=[];
+const consoleErrors=[];
+const failedRequests=[];
+const isFaviconUrl=u=>{
+  try{return new URL(String(u||'')).pathname.toLowerCase()==='/favicon.ico';}
+  catch{return /\\/favicon\\.ico(?:[?#]|$)/i.test(String(u||''));}
+};
 try{
   const p=task.page('p1');
   if(typeof p.on==='function'){
-    try{p.on('pageerror',err=>pageErrors.push(err?.message||String(err)));}catch{}
+    try{
+      p.on('pageerror',err=>{
+        if(pageErrors.length<20)pageErrors.push(String(err?.message||err).slice(0,300));
+      });
+    }catch{}
+    if(cfg.checks?.runtimeErrors?.enabled&&cfg.checks?.runtimeErrors?.consoleErrors){
+      try{
+        p.on('console',msg=>{
+          const t=typeof msg?.type==='function'?msg.type():msg?.type;
+          if(String(t||'').toLowerCase()==='error'&&consoleErrors.length<20){
+            const txt=typeof msg?.text==='function'?msg.text():String(msg?.text??msg??'');
+            if(txt)consoleErrors.push(String(txt).slice(0,300));
+          }
+        });
+      }catch{}
+    }
+    if(cfg.checks?.failedRequests?.enabled){
+      const minStatus=Number(cfg.checks.failedRequests.minStatus)||400;
+      const ignoreFav=cfg.checks.failedRequests.ignoreFavicon!==false;
+      try{
+        p.on('requestfailed',req=>{
+          if(failedRequests.length>=20)return;
+          const u=typeof req?.url==='function'?req.url():String(req?.url||'');
+          if(ignoreFav&&isFaviconUrl(u))return;
+          const method=typeof req?.method==='function'?req.method():String(req?.method||'GET');
+          const failure=typeof req?.failure==='function'?req.failure():req?.failure;
+          const reason=failure?.errorText||String(failure||'requestfailed');
+          failedRequests.push({url:String(u).slice(0,300),method:String(method),status:0,reason:String(reason).slice(0,200)});
+        });
+      }catch{}
+      try{
+        p.on('response',res=>{
+          if(failedRequests.length>=20)return;
+          const status=typeof res?.status==='function'?Number(res.status()):Number(res?.status||0);
+          if(!Number.isFinite(status)||status<minStatus)return;
+          const u=typeof res?.url==='function'?res.url():String(res?.url||'');
+          if(ignoreFav&&isFaviconUrl(u))return;
+          const reqObj=typeof res?.request==='function'?res.request():res?.request;
+          const method=typeof reqObj?.method==='function'?reqObj.method():String(reqObj?.method||'GET');
+          failedRequests.push({url:String(u).slice(0,300),method:String(method),status,reason:'HTTP '+status});
+        });
+      }catch{}
+    }
+  }
+  if(cfg.checks?.layout?.enabled&&cfg.checks?.layout?.viewport&&typeof p.setViewportSize==='function'){
+    await p.setViewportSize(cfg.checks.layout.viewport);
   }
   await p.goto(cfg.url);
   await p.waitForSelector('body',{timeout:8000});
@@ -776,13 +1223,13 @@ try{
     return true;
   },null);
 
+  let actionFailed=false;
   if(!cfg.assertions.length){
     const nonEmpty=result.textLength>0;
     result.checks.push({kind:'assert',op:'visible',selector:'body',label:'页面加载完成且正文非空（'+result.textLength+' 字符）',ok:nonEmpty});
     result.observed.steps.push({op:'body',ok:nonEmpty,textLength:result.textLength});
     if(!nonEmpty)result.error='页面渲染为空，未检测到可见正文内容。';
   }else{
-    let actionFailed=false;
     for(let i=0;i<cfg.assertions.length;i++){
       const step=cfg.assertions[i];
       if(step.op==='click'||step.op==='fill'||step.op==='press'){
@@ -977,21 +1424,127 @@ try{
       result.checks.push({kind:'assert',op:step.op,selector:step.selector,label,ok:Boolean(evalRes?.ok)});
       result.observed.steps.push({op:step.op,selector:step.selector,...(step.property?{property:step.property}:{}),...evalRes});
     }
-    if(pageErrors.length)result.observed.pageErrors=pageErrors.slice(0,5);
-    const assertChecks=result.checks.filter(c=>c.kind==='assert');
-    const actionChecks=result.checks.filter(c=>c.kind==='action');
-    const failedAsserts=assertChecks.filter(c=>!c.ok);
-    if(!actionFailed&&assertChecks.length===0){
-      result.error='验收未包含有效结果断言（动作不算成功断言）。';
-    }else if(!actionFailed&&failedAsserts.length){
+  }
+
+  if(pageErrors.length)result.observed.pageErrors=pageErrors.slice(0,5);
+
+  // Evaluate opt-in generic verification guards (runtime errors, failed requests, layout regressions).
+  if(cfg.checks?.runtimeErrors?.enabled){
+    const runtimeErrors=[
+      ...pageErrors.map(e=>'pageerror: '+e),
+      ...(cfg.checks.runtimeErrors.consoleErrors?consoleErrors.map(e=>'console.error: '+e):[])
+    ].slice(0,20);
+    result.observed.runtimeErrors=runtimeErrors;
+    if(consoleErrors.length)result.observed.consoleErrors=consoleErrors.slice(0,10);
+    const rtOk=runtimeErrors.length===0;
+    result.checks.push({
+      kind:'assert',op:'runtime-errors',selector:'window',
+      label:rtOk?'无页面运行错误':'捕获到 '+runtimeErrors.length+' 条运行错误：'+runtimeErrors.slice(0,3).join('；'),
+      ok:rtOk
+    });
+  }
+
+  if(cfg.checks?.failedRequests?.enabled){
+    const reqList=failedRequests.slice(0,20);
+    result.observed.failedRequests=reqList;
+    const reqOk=reqList.length===0;
+    const reqDesc=reqList.slice(0,3).map(r=>(r.method||'GET')+' '+r.url+' ('+(r.status?'HTTP '+r.status:r.reason)+')').join('；');
+    result.checks.push({
+      kind:'assert',op:'failed-requests',selector:'network',
+      label:reqOk?'无失败网络请求':'捕获到 '+reqList.length+' 条失败请求：'+reqDesc,
+      ok:reqOk
+    });
+  }
+
+  if(cfg.checks?.layout?.enabled){
+    const layoutMetrics=await p.evaluate((lcfg)=>{
+      const innerWidth=Number(window.innerWidth||document.documentElement?.clientWidth||0);
+      const innerHeight=Number(window.innerHeight||document.documentElement?.clientHeight||0);
+      const scrollWidth=Math.max(Number(document.documentElement?.scrollWidth||0),Number(document.body?.scrollWidth||0));
+      const scrollHeight=Math.max(Number(document.documentElement?.scrollHeight||0),Number(document.body?.scrollHeight||0));
+      const horizontalOverflow=innerWidth>0?Math.max(0,Math.round((scrollWidth-innerWidth)*10)/10):0;
+      const tol=Number(lcfg.maxHorizontalOverflow||0);
+      const issues=[];
+      if(horizontalOverflow>tol){
+        issues.push('页面横向溢出 '+horizontalOverflow+'px（容差 '+tol+'px）');
+      }
+      const brokenImages=[];
+      if(lcfg.checkBrokenImages!==false){
+        const imgs=Array.from(document.querySelectorAll('img'));
+        for(const img of imgs){
+          if(brokenImages.length>=5)break;
+          const cs=getComputedStyle(img);
+          const op=parseFloat(cs.opacity);
+          if(cs.display==='none'||cs.visibility==='hidden'||cs.visibility==='collapse'||(!Number.isNaN(op)&&op<=0))continue;
+          if(img.complete&&Number(img.naturalWidth)===0){
+            brokenImages.push(String(img.getAttribute?.('src')||img.src||'(unnamed)').slice(0,200));
+          }
+        }
+        if(brokenImages.length){
+          issues.push('存在 '+brokenImages.length+' 张加载失败图片（'+brokenImages.join(', ')+'）');
+        }
+      }
+      const selectorIssues=[];
+      const rects=[];
+      for(const sel of (lcfg.selectors||[])){
+        const el=document.querySelector(sel);
+        if(!el||!el.isConnected){
+          selectorIssues.push({selector:sel,reason:'未找到元素'});
+          issues.push('元素 '+sel+' 未找到');
+          continue;
+        }
+        const cs=getComputedStyle(el);
+        const rect=el.getBoundingClientRect();
+        const op=parseFloat(cs.opacity);
+        if(cs.display==='none'||cs.visibility==='hidden'||cs.visibility==='collapse'||(!Number.isNaN(op)&&op<=0)||rect.width<=0||rect.height<=0){
+          selectorIssues.push({selector:sel,reason:'不可见或尺寸为 0'});
+          issues.push('元素 '+sel+' 不可见或尺寸异常');
+          continue;
+        }
+        rects.push({sel,el,rect});
+        if(innerWidth>0&&(rect.left<-tol||rect.right>innerWidth+tol)){
+          selectorIssues.push({selector:sel,reason:'超出视口水平边界',left:Math.round(rect.left),right:Math.round(rect.right),innerWidth});
+          issues.push('元素 '+sel+' 超出视口水平边界');
+        }
+      }
+      const overlaps=[];
+      if(lcfg.checkOverlap&&rects.length>=2){
+        for(let i=0;i<rects.length;i++){
+          for(let j=i+1;j<rects.length;j++){
+            if(overlaps.length>=5)break;
+            const a=rects[i],b=rects[j];
+            if((a.el.contains&&a.el.contains(b.el))||(b.el.contains&&b.el.contains(a.el)))continue;
+            const ox=Math.min(a.rect.right,b.rect.right)-Math.max(a.rect.left,b.rect.left);
+            const oy=Math.min(a.rect.bottom,b.rect.bottom)-Math.max(a.rect.top,b.rect.top);
+            if(ox>2&&oy>2){
+              overlaps.push({a:a.sel,b:b.sel,width:Math.round(ox),height:Math.round(oy)});
+              issues.push('元素 '+a.sel+' 与 '+b.sel+' 发生重叠');
+            }
+          }
+        }
+      }
+      return {innerWidth,innerHeight,scrollWidth,scrollHeight,horizontalOverflow,brokenImages,selectorIssues,overlaps,issues};
+    },cfg.checks.layout);
+    result.observed.layout=layoutMetrics;
+    const layoutOk=Array.isArray(layoutMetrics?.issues)&&layoutMetrics.issues.length===0;
+    result.checks.push({
+      kind:'assert',op:'layout',selector:'document',
+      label:layoutOk?'布局回归检查通过':'检测到布局回归：'+(layoutMetrics?.issues||[]).slice(0,4).join('；'),
+      ok:layoutOk
+    });
+  }
+
+  const assertChecks=result.checks.filter(c=>c.kind==='assert');
+  const actionChecks=result.checks.filter(c=>c.kind==='action');
+  const failedAsserts=assertChecks.filter(c=>!c.ok);
+  if(!actionFailed&&assertChecks.length===0){
+    result.error='验收未包含有效结果断言（动作不算成功断言）。';
+  }else if(!actionFailed&&failedAsserts.length){
+    if(!result.error||cfg.assertions.length>0||failedAsserts.some(c=>c.op!=='visible'||c.selector!=='body')){
       result.error=failedAsserts.map(c=>c.label).join('；');
     }
-    result.ok=!actionFailed&&assertChecks.length>0&&failedAsserts.length===0&&actionChecks.every(c=>c.ok);
   }
-  if(!cfg.assertions.length){
-    const assertChecks=result.checks.filter(c=>c.kind==='assert');
-    result.ok=assertChecks.length>0&&assertChecks.every(c=>c.ok);
-  }
+  result.ok=!actionFailed&&assertChecks.length>0&&failedAsserts.length===0&&actionChecks.every(c=>c.ok);
   if(cfg.shots?.page){
     await p.screenshot({path:cfg.shots.page});
   }
@@ -999,6 +1552,15 @@ try{
   result.ok=false;
   result.error=err?.message||String(err);
   if(pageErrors.length)result.observed.pageErrors=pageErrors.slice(0,5);
+  if(cfg.checks?.runtimeErrors?.enabled){
+    result.observed.runtimeErrors=[
+      ...pageErrors.map(e=>'pageerror: '+e),
+      ...(cfg.checks.runtimeErrors.consoleErrors?consoleErrors.map(e=>'console.error: '+e):[])
+    ].slice(0,20);
+  }
+  if(cfg.checks?.failedRequests?.enabled&&failedRequests.length){
+    result.observed.failedRequests=failedRequests.slice(0,20);
+  }
   try{
     if(cfg.shots?.page){
       const p=task.page('p1');
@@ -1119,21 +1681,64 @@ function failResult({entry,start,error,summary,url='',checks=[],shots=[],observe
   }
 }
 
+function evaluateHostVisualGuards(parsed,normChecks){
+  const issues=[]
+  const obs=isPlainObject(parsed?.observed)?parsed.observed:{}
+  if(normChecks.runtimeErrors.enabled){
+    const rtList=Array.isArray(obs.runtimeErrors)
+      ?obs.runtimeErrors
+      :[...(Array.isArray(obs.pageErrors)?obs.pageErrors:[]),...(normChecks.runtimeErrors.consoleErrors&&Array.isArray(obs.consoleErrors)?obs.consoleErrors:[])]
+    if(rtList.length>0){
+      issues.push('捕获到 '+rtList.length+' 条运行错误：'+rtList.slice(0,3).map(String).join('；'))
+    }
+  }
+  if(normChecks.failedRequests.enabled){
+    if(Array.isArray(obs.failedRequests)&&obs.failedRequests.length>0){
+      const desc=obs.failedRequests.slice(0,3).map(r=>typeof r==='string'?r:(String(r?.method||'GET')+' '+String(r?.url||'')+' ('+(r?.status?'HTTP '+r.status:String(r?.reason||'failed'))+')')).join('；')
+      issues.push('捕获到 '+obs.failedRequests.length+' 条失败请求：'+desc)
+    }
+  }
+  if(normChecks.layout.enabled&&isPlainObject(obs.layout)){
+    const lay=obs.layout
+    const layIssues=[]
+    if(typeof lay.horizontalOverflow==='number'&&lay.horizontalOverflow>normChecks.layout.maxHorizontalOverflow){
+      layIssues.push('页面横向溢出 '+lay.horizontalOverflow+'px')
+    }
+    if(normChecks.layout.checkBrokenImages&&Array.isArray(lay.brokenImages)&&lay.brokenImages.length>0){
+      layIssues.push('存在 '+lay.brokenImages.length+' 张加载失败图片')
+    }
+    if(Array.isArray(lay.selectorIssues)&&lay.selectorIssues.length>0){
+      layIssues.push('关键元素尺寸或边界异常')
+    }
+    if(normChecks.layout.checkOverlap&&Array.isArray(lay.overlaps)&&lay.overlaps.length>0){
+      layIssues.push('关键元素发生重叠')
+    }
+    if(!layIssues.length&&Array.isArray(lay.issues)&&lay.issues.length>0){
+      layIssues.push(...lay.issues.slice(0,3).map(String))
+    }
+    if(layIssues.length){
+      issues.push('检测到布局回归：'+layIssues.join('；'))
+    }
+  }
+  return issues
+}
+
 export async function runVisualCheck({
-  root,projectId,taskId,repoDir,entry='index.html',changes=[],assertions=[],attempt=1,signal=null,
+  root,projectId,taskId,repoDir,entry='index.html',changes=[],assertions=[],checks=null,attempt=1,signal=null,
   preview=null,resolveBin=null,egoRunner=null,timeoutMs=60000
 }={}){
   const start=Date.now()
   const attemptNum=Math.max(1,Math.round(Number(attempt)||1))
   const rawEntry=entry===undefined||entry===null?'index.html':entry
 
-  let safeProject,safeTask,normEntry,normAssertions
+  let safeProject,safeTask,normEntry,normAssertions,normChecks
   try{
     if(typeof root!=='string'||!root.trim())throw Error('数据目录 root 无效。')
     safeProject=validateSafeId(projectId,'项目标识')
     safeTask=validateSafeId(taskId,'任务标识')
     normEntry=normalizeRelativeAssetPath(rawEntry,{requireHtml:true,label:'预览入口文件'})
     normAssertions=validateAssertions(assertions)
+    normChecks=validateVisualChecks(checks)
   }catch(err){
     return failResult({entry:typeof rawEntry==='string'?rawEntry:'index.html',start,error:err.message})
   }
@@ -1153,7 +1758,6 @@ export async function runVisualCheck({
   const stamp='a'+attemptNum+'-web-'+randomUUID().slice(0,6)
   const shotFile=stamp+'-page.png'
   const shotPath=join(evidenceDir,shotFile)
-  const shotLabel='本地静态页面验收截图'
 
   const ownPreview=!preview
   const vp=preview||new VisualPreview(root,{timeoutMs:180000})
@@ -1178,17 +1782,22 @@ export async function runVisualCheck({
         repoDir,
         entry:normEntry,
         changes,
-        injectPicker:false
+        injectPicker:false,
+        signal
       })
     }catch(err){
+      if(signal?.aborted){
+        return failResult({entry:normEntry,start,error:'页面验收已取消',summary:'Ego 自动页面验收已取消'})
+      }
       return failResult({
         entry:normEntry,
         start,
-        checks:[{kind:'assert',op:'visible',selector:'body',label:'启动静态临时副本本地预览',ok:false}],
+        checks:[{kind:'assert',op:'visible',selector:'body',label:'启动临时副本本地预览',ok:false}],
         error:err.message||'未能启动临时副本本地预览'
       })
     }
 
+    const shotLabel=started?.framework?'本地前端页面验收截图':'本地静态页面验收截图'
     startedUrl=started?.url||''
     if(signal?.aborted){
       return failResult({entry:normEntry,start,url:startedUrl,error:'页面验收已取消',summary:'Ego 自动页面验收已取消'})
@@ -1206,6 +1815,7 @@ export async function runVisualCheck({
     const script=buildVisualEgoScript({
       url:startedUrl,
       assertions:normAssertions,
+      checks:normChecks,
       taskName:'agenthub-visual-'+stamp,
       shots:{page:shotPath}
     })
@@ -1239,10 +1849,12 @@ export async function runVisualCheck({
     const actionChecks=rawChecks.filter(c=>c&&c.kind==='action')
     // Enforce on the host side as well that at least one real assertion passed (actions never count as passing assertions).
     const checksPassed=assertChecks.length>0&&assertChecks.every(c=>c.ok===true)&&actionChecks.every(c=>c.ok===true)
+    const guardIssues=parsed?evaluateHostVisualGuards(parsed,normChecks):[]
+    const guardsPassed=guardIssues.length===0
 
     const cancelled=Boolean(execRes?.cancelled||signal?.aborted)
     const timedOut=Boolean(!cancelled&&execRes?.timedOut)
-    const ok=Boolean(!cancelled&&!timedOut&&execRes?.code===0&&parsed?.ok===true&&checksPassed&&validShots.length>0)
+    const ok=Boolean(!cancelled&&!timedOut&&execRes?.code===0&&parsed?.ok===true&&checksPassed&&guardsPassed&&validShots.length>0)
 
     let error=''
     if(cancelled){
@@ -1260,6 +1872,8 @@ export async function runVisualCheck({
       }else{
         error=describeParsedFailure(parsed)
       }
+    }else if(!guardsPassed){
+      error=guardIssues.join('；')
     }else if(execRes?.code!==0){
       const detail=formatRawOutputReason(execRes,{includeMarkerFallback:false})
       error='Ego 进程异常退出（exitCode='+(execRes?.code??-1)+(detail?'：'+detail:'')+'）'

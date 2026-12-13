@@ -2,12 +2,19 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+
+[assembly: AssemblyTitle("AgentHub")]
+[assembly: AssemblyProduct("AgentHub")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyInformationalVersion("1.0.0")]
 
 internal sealed class AgentHub : Form
 {
@@ -45,12 +52,32 @@ internal sealed class AgentHub : Form
         FormClosing += Stop;
     }
 
+    // Restrict external browser handoff to official GitHub releases and local loopback previews.
+    static bool IsAllowedExternalUrl(string raw)
+    {
+        Uri parsed;
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out parsed)) return false;
+        if (parsed.Scheme == Uri.UriSchemeHttps && string.Equals(parsed.Host, "github.com", StringComparison.OrdinalIgnoreCase) && parsed.AbsolutePath.StartsWith("/Bniya-cn/AgentHub/", StringComparison.Ordinal)) {
+            return true;
+        }
+        if (parsed.Scheme == Uri.UriSchemeHttp && parsed.Host == "127.0.0.1" && parsed.Port > 0) {
+            return true;
+        }
+        return false;
+    }
+
     async void Start(object sender, EventArgs args)
     {
         string root = AppDomain.CurrentDomain.BaseDirectory;
+        string nodeExe = Path.Combine(root, "runtime", "node.exe");
+        string serverEntry = Path.Combine(root, "engine", "server.mjs");
+        if (!File.Exists(nodeExe) || !File.Exists(serverEntry)) {
+            Fail("首次使用依赖检查：缺少内置 Node.js 或服务文件，请确认已完整解压 Windows 压缩包，也可运行 Check.cmd 诊断。");
+            return;
+        }
         string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AgentHub");
         try {
-            var info = new ProcessStartInfo(Path.Combine(root,"runtime","node.exe"),"server.mjs") {
+            var info = new ProcessStartInfo(nodeExe,"server.mjs") {
                 WorkingDirectory = Path.Combine(root,"engine"),
                 CreateNoWindow = true, UseShellExecute = false,
                 RedirectStandardInput = true, RedirectStandardOutput = true,
@@ -69,7 +96,7 @@ internal sealed class AgentHub : Form
             engine.BeginErrorReadLine();
             var ready = engine.StandardOutput.ReadLineAsync();
             if (await Task.WhenAny(ready,Task.Delay(15000)) != ready || await ready != Origin) {
-                Fail("无法启动本机服务，请检查端口 48739 与安装目录。");
+                Fail("无法启动本机服务，请检查端口 48739 与安装目录，可运行 Check.cmd 诊断。");
                 return;
             }
             if (closing) return;
@@ -78,12 +105,20 @@ internal sealed class AgentHub : Form
             await view.EnsureCoreWebView2Async(env);
             if (closing) return;
             view.CoreWebView2.NavigationStarting += (s,e) => {
-                if (e.Uri != Origin+"/" && !e.Uri.StartsWith("blob:"+Origin+"/",StringComparison.Ordinal)) e.Cancel=true;
+                bool allowed = e.Uri == Origin+"/"
+                    || e.Uri.StartsWith("blob:"+Origin+"/",StringComparison.Ordinal)
+                    || e.Uri.StartsWith(Origin+"/api/artifacts/file",StringComparison.Ordinal);
+                if (!allowed) e.Cancel=true;
             };
-            view.CoreWebView2.NewWindowRequested += (s,e) => e.Handled=true;
+            view.CoreWebView2.NewWindowRequested += (s,e) => {
+                e.Handled=true;
+                if (e.IsUserInitiated && IsAllowedExternalUrl(e.Uri)) {
+                    try { Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true }); } catch { }
+                }
+            };
             view.CoreWebView2.Navigate(Origin+"/");
         } catch (WebView2RuntimeNotFoundException) {
-            Fail("未找到 Microsoft Edge WebView2 Runtime。请安装 Evergreen Runtime 后重试。");
+            Fail("首次使用依赖检查：未找到 Microsoft Edge WebView2 Runtime。请安装 Evergreen Runtime 后重试。");
         } catch (Exception error) {
             Fail("启动失败，请确认完整解压了 Windows 版。"+Environment.NewLine+error.Message);
         }

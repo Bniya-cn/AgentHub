@@ -26,7 +26,12 @@ final class Desktop: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigation
             for (text, action, key) in items { sub.addItem(withTitle: text, action: action, keyEquivalent: key) }
             header.submenu = sub
         }
-        section("AgentHub", [("隐藏 AgentHub",#selector(NSApplication.hide(_:)),"h"),("退出 AgentHub",#selector(NSApplication.terminate(_:)),"q")])
+        section("AgentHub", [
+            ("依赖诊断…",#selector(openDiagnostics),""),
+            ("检查更新…",#selector(checkForUpdates),""),
+            ("隐藏 AgentHub",#selector(NSApplication.hide(_:)),"h"),
+            ("退出 AgentHub",#selector(NSApplication.terminate(_:)),"q")
+        ])
         section("编辑", [("撤销",Selector(("undo:")),"z"),("剪切",#selector(NSText.cut(_:)),"x"),("复制",#selector(NSText.copy(_:)),"c"),("粘贴",#selector(NSText.paste(_:)),"v"),("全选",#selector(NSText.selectAll(_:)),"a")])
         section("窗口", [("最小化",#selector(NSWindow.performMiniaturize(_:)),"m"),("重新载入",#selector(reloadPage),"r"),("关闭",#selector(NSWindow.performClose(_:)),"w")])
         NSApp.mainMenu = menu
@@ -46,30 +51,62 @@ final class Desktop: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigation
         start()
     }
 
+    // Discover Node.js across standard macOS install locations before spawning the local server.
+    func resolveNodePath() -> String? {
+        let fm = FileManager.default
+        var candidates = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
+        if let rawPath = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in rawPath.split(separator: ":") {
+                let candidate = String(dir) + "/node"
+                if !candidates.contains(candidate) { candidates.append(candidate) }
+            }
+        }
+        return candidates.first { fm.isExecutableFile(atPath: $0) }
+    }
+
     func start() {
         if service?.isRunning != true {
+            guard let nodePath = resolveNodePath() else {
+                failed("首次使用依赖检查：未检测到本机 Node.js（推荐 Node.js 26+）。请在终端运行 brew install node 后点击「重试」。")
+                return
+            }
             let process = Process()
-            process.executableURL = URL(fileURLWithPath:"/opt/homebrew/bin/node")
+            process.executableURL = URL(fileURLWithPath: nodePath)
             let engine = Bundle.main.resourceURL!.appendingPathComponent("engine")
             process.currentDirectoryURL = engine
             process.arguments = [engine.appendingPathComponent("server.mjs").path]
             var env = ProcessInfo.processInfo.environment
-            let bin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path
-            env["PATH"] = bin + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let nodeDir = URL(fileURLWithPath: nodePath).deletingLastPathComponent().path
+            let pathParts = [
+                home.appendingPathComponent(".local/bin").path,
+                home.appendingPathComponent(".grok/bin").path,
+                home.appendingPathComponent("Library/pnpm").path,
+                home.appendingPathComponent(".local/share/pnpm").path,
+                nodeDir,
+                "/opt/homebrew/bin",
+                "/usr/local/bin",
+                "/usr/bin",
+                "/bin",
+                "/usr/sbin",
+                "/sbin"
+            ]
+            env["PATH"] = pathParts.joined(separator: ":")
             process.environment = env
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
             do { try process.run(); service = process }
-            catch { failed("启动需要 /opt/homebrew/bin/node，请检查 Homebrew Node。"); return }
+            catch { failed("无法启动本机 Node.js 服务（" + nodePath + "），请检查 Node.js 安装状态。"); return }
         }
-        waitUntilReady(30)
+        waitUntilReady(35)
     }
 
     func waitUntilReady(_ remaining: Int) {
         var request = URLRequest(url:endpoint.appendingPathComponent("health"),cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:1)
         request.httpMethod = "GET"
         URLSession.shared.dataTask(with:request) { [weak self] data,_,_ in
-            let ready = (try? JSONSerialization.jsonObject(with:data ?? Data()) as? [String:String])?["app"] == "AgentHub-M4"
+            let obj = try? JSONSerialization.jsonObject(with:data ?? Data()) as? [String:Any]
+            let ready = (obj?["app"] as? String) == "AgentHub-M4"
             DispatchQueue.main.async {
                 guard let self else { return }
                 if ready {
@@ -77,7 +114,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigation
                     self.web.load(URLRequest(url:self.endpoint))
                 } else if remaining > 0 {
                     DispatchQueue.main.asyncAfter(deadline:.now()+0.18){self.waitUntilReady(remaining-1)}
-                } else { self.failed("本机服务暂时无法启动，请检查端口 48739。") }
+                } else { self.failed("本机服务暂时无法启动，请检查端口 48739 是否被占用，以及 Node.js 版本是否符合要求。") }
             }
         }.resume()
     }
@@ -92,8 +129,34 @@ final class Desktop: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigation
     }
 
     @objc func reloadPage() { if connected && service?.isRunning == true { web.reload() } else { start() } }
+    @objc func openDiagnostics() {
+        if connected && service?.isRunning == true {
+            web.evaluateJavaScript("window.__agenthubOpenDiagnostics && window.__agenthubOpenDiagnostics()", completionHandler: nil)
+        } else { start() }
+    }
+    @objc func checkForUpdates() {
+        if connected && service?.isRunning == true {
+            web.evaluateJavaScript("window.__agenthubOpenUpdate && window.__agenthubOpenUpdate()", completionHandler: nil)
+        } else { start() }
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { true }
     func applicationWillTerminate(_ notification:Notification) { if service?.isRunning == true {service?.terminate()} }
+
+    // Restrict browser handoff strictly to official GitHub release links or loopback preview URLs.
+    func isAllowedExternal(_ url: URL) -> Bool {
+        if url.scheme == "https" && url.host == "github.com" && url.path.hasPrefix("/Bniya-cn/AgentHub/") {
+            return true
+        }
+        if url.scheme == "http" && url.host == "127.0.0.1" && url.port != nil {
+            return true
+        }
+        return false
+    }
+
+    func isLoopbackSubframe(_ url: URL) -> Bool {
+        if url.scheme == "about" { return true }
+        return url.scheme == "http" && url.host == "127.0.0.1" && url.port != nil
+    }
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
@@ -104,9 +167,34 @@ final class Desktop: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigation
         picker.beginSheetModal(for:window) { result in completionHandler(result == .OK ? picker.urls : nil) }
     }
 
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url, isAllowedExternal(url) {
+            NSWorkspace.shared.open(url)
+        }
+        return nil
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if action.shouldPerformDownload && action.request.url?.scheme=="blob" { decisionHandler(.download) }
-        else { decisionHandler(action.request.url==endpoint ? .allow : .cancel) }
+        guard let url = action.request.url else { decisionHandler(.cancel); return }
+        if action.shouldPerformDownload {
+            if url.scheme == "blob" || (url.host == "127.0.0.1" && url.port == 48739 && url.path.hasPrefix("/api/artifacts/file")) {
+                decisionHandler(.download)
+                return
+            }
+        }
+        if let target = action.targetFrame, !target.isMainFrame {
+            decisionHandler(isLoopbackSubframe(url) ? .allow : .cancel)
+            return
+        }
+        if url == endpoint {
+            decisionHandler(.allow)
+            return
+        }
+        if action.navigationType == .linkActivated && isAllowedExternal(url) {
+            NSWorkspace.shared.open(url)
+        }
+        decisionHandler(.cancel)
     }
 }
 extension Desktop: WKDownloadDelegate {

@@ -1,0 +1,481 @@
+[
+  {
+    "stack": "react",
+    "request": "把主标题改成「周末集市」，分类标签改成「选品分类」。两人分别修改标题和筛选组件，复核时验证两处中文、初始5件商品，保留筛选。商品图为外链，保持已有网络限制。",
+    "selector": "h1",
+    "plan": {
+      "lead": "antigravity",
+      "reviewer": "cursor",
+      "workers": [
+        {
+          "agent": "antigravity",
+          "scope": "仅修改 src/components/Header.jsx，将主标题 <h1> 的全部文本「React Shop 🛒」准确改为「周末集市」（不保留原英文与图标），保持原有标题标签、样式及 <Filters /> 渲染结构不变，不改动其他文件与网络限制。",
+          "files": [
+            "src/components/Header.jsx"
+          ],
+          "label": "分工1"
+        },
+        {
+          "agent": "claude",
+          "scope": "仅修改 src/components/Filters.jsx，将分类下拉框前的 <label> 文本「Categoría」准确改为「选品分类」（不添加额外标点），保留原有双 <div> 结构、价格滑块、金额显示与分类下拉筛选选项及状态更新逻辑不变，不影响初始 5 件商品展示与外链商品图网络限制。",
+          "files": [
+            "src/components/Filters.jsx"
+          ],
+          "label": "分工2"
+        }
+      ]
+    },
+    "steps": [
+      {
+        "selector": "h1",
+        "op": "visible",
+        "value": "true"
+      },
+      {
+        "selector": "h1",
+        "op": "text",
+        "value": "周末集市"
+      },
+      {
+        "selector": "section.filters",
+        "op": "visible",
+        "value": "true"
+      },
+      {
+        "selector": ".filters > div:nth-child(2) label",
+        "op": "visible",
+        "value": "true"
+      },
+      {
+        "selector": ".filters > div:nth-child(2) label",
+        "op": "text",
+        "value": "选品分类"
+      },
+      {
+        "selector": ".filters input[type='range']",
+        "op": "visible",
+        "value": "true"
+      },
+      {
+        "selector": ".filters > div:nth-child(1) span",
+        "op": "contains",
+        "value": "250"
+      },
+      {
+        "selector": ".filters select",
+        "op": "visible",
+        "value": "true"
+      },
+      {
+        "selector": ".filters select option",
+        "op": "count",
+        "value": "3"
+      },
+      {
+        "selector": "main.products ul > li",
+        "op": "count",
+        "value": "5"
+      }
+    ],
+    "runs": [
+      {
+        "role": "规划分工",
+        "agent": "antigravity",
+        "start": 1797162157910,
+        "end": 1797162289049,
+        "status": "done"
+      },
+      {
+        "role": "交换意见",
+        "agent": "antigravity",
+        "start": 1797162289053,
+        "end": 1797162333527,
+        "status": "done"
+      },
+      {
+        "role": "交换意见",
+        "agent": "claude",
+        "start": 1797162289055,
+        "end": 1797162294782,
+        "status": "done"
+      },
+      {
+        "role": "交换意见",
+        "agent": "cursor",
+        "start": 1797162289057,
+        "end": 1797162325546,
+        "status": "done"
+      },
+      {
+        "role": "探索 · 分工1",
+        "agent": "antigravity",
+        "start": 1797162333539,
+        "end": 1797162369698,
+        "status": "done"
+      },
+      {
+        "role": "探索 · 分工2",
+        "agent": "claude",
+        "start": 1797162333541,
+        "end": 1797162336310,
+        "status": "done"
+      },
+      {
+        "role": "并行实现 · 分工1",
+        "agent": "antigravity",
+        "start": 1797162369703,
+        "end": 1797162413743,
+        "status": "done"
+      },
+      {
+        "role": "并行实现 · 分工2",
+        "agent": "claude",
+        "start": 1797162369706,
+        "end": 1797162373319,
+        "status": "done"
+      },
+      {
+        "role": "复核",
+        "agent": "cursor",
+        "start": 1797162416117,
+        "end": 1797162453993,
+        "status": "done"
+      }
+    ],
+    "duration": 296,
+    "files": [
+      "src/components/Header.jsx",
+      "src/components/Filters.jsx"
+    ],
+    "results": [
+      "Ego 自动页面验收通过（Web · 10 项断言全部通过）"
+    ],
+    "review": "打开页面就能看到主标题「周末集市」和分类名「选品分类」，下面仍是五件商品，价格滑块和下拉筛选都还能用。价格说明和下拉里的文字还是西班牙文，和中文挨在一起会有点混，以后想统一成中文可以再改，这次先保持筛选原样就好。",
+    "status": "approval"
+  },
+  {
+    "stack": "vue",
+    "request": "把选中输入框提示改成「今天要完成什么」，标题改为「晨间清单」，验收两处文案，并输入「取快递」按回车检查新增项。为测自动返工，首轮仅改标题，保留旧提示作为负对照，验收目标不变，失败后自动修正。",
+    "selector": "input.new-todo",
+    "plan": {
+      "lead": "antigravity",
+      "reviewer": "cursor",
+      "workers": [
+        {
+          "agent": "claude",
+          "scope": "首轮负对照实现：仅修改 src/components/TodoHeader.vue 中的标题，将 <h1>todos</h1> 改为 <h1>晨间清单</h1>，务必保留 input.new-todo 原有的 placeholder（What needs to be done?）不改，不改动新增待办逻辑及其他文件；若验收未通过并进入自动返工轮次，再将 input.new-todo 的 placeholder 修正为「今天要完成什么」。",
+          "files": [
+            "src/components/TodoHeader.vue"
+          ],
+          "label": "分工1"
+        }
+      ]
+    },
+    "steps": [
+      {
+        "selector": "header.header h1",
+        "op": "text",
+        "value": "晨间清单"
+      },
+      {
+        "selector": "input.new-todo",
+        "op": "placeholder",
+        "value": "今天要完成什么"
+      },
+      {
+        "selector": "input.new-todo",
+        "op": "fill",
+        "value": "取快递"
+      },
+      {
+        "selector": "input.new-todo",
+        "op": "press",
+        "value": "Enter"
+      },
+      {
+        "selector": ".todo-list li",
+        "op": "count",
+        "value": "1"
+      },
+      {
+        "selector": ".todo-list li label",
+        "op": "text",
+        "value": "取快递"
+      }
+    ],
+    "runs": [
+      {
+        "role": "规划分工",
+        "agent": "antigravity",
+        "start": 1797162172027,
+        "end": 1797162262806,
+        "status": "done"
+      },
+      {
+        "role": "交换意见",
+        "agent": "claude",
+        "start": 1797162262811,
+        "end": 1797162266456,
+        "status": "done"
+      },
+      {
+        "role": "交换意见",
+        "agent": "cursor",
+        "start": 1797162262817,
+        "end": 1797162295146,
+        "status": "done"
+      },
+      {
+        "role": "探索",
+        "agent": "claude",
+        "start": 1797162295157,
+        "end": 1797162297736,
+        "status": "done"
+      },
+      {
+        "role": "实现",
+        "agent": "claude",
+        "start": 1797162297738,
+        "end": 1797162300612,
+        "status": "done"
+      },
+      {
+        "role": "修订 1",
+        "agent": "claude",
+        "start": 1797162304775,
+        "end": 1797162308784,
+        "status": "done"
+      },
+      {
+        "role": "复核",
+        "agent": "cursor",
+        "start": 1797162310420,
+        "end": 1797162340229,
+        "status": "done"
+      }
+    ],
+    "duration": 168,
+    "files": [
+      "src/components/TodoHeader.vue"
+    ],
+    "results": [
+      "Ego 自动页面验收未通过（Web）：元素 input.new-todo placeholder 不匹配：期望 \"今天要完成什么\"，实测 \"What needs to be done?\"",
+      "Ego 自动页面验收通过（Web · 4 项断言全部通过）"
+    ],
+    "review": "标题已是「晨间清单」，输入框提示也改成了「今天要完成什么」，两处读起来是同一个产品。输入「取快递」按回车，列表里会多出这一条。建议在工作台预览里再看一眼，确认后点「审阅并整批写回」。",
+    "status": "approval"
+  },
+  {
+    "stack": "svelte",
+    "request": "输入提示改成「添加旅行准备事项」，大标题改成「出发前」。请改真实组件并检查两处中文，输入「带护照」按回车，确认该条目出现。",
+    "selector": "input.new-todo",
+    "plan": {
+      "lead": "antigravity",
+      "reviewer": "cursor",
+      "workers": [
+        {
+          "agent": "claude",
+          "scope": "直接修改真实组件 src/Header.svelte，将 <header class=\"header\"> 内的 <h1> 文本由「todos」改为「出发前」，将输入框 input.new-todo 的 placeholder 由「What needs to be done?」改为「添加旅行准备事项」，保留原有回车提交逻辑、autofocus 属性与页面样式不变。",
+          "files": [
+            "src/Header.svelte"
+          ],
+          "label": "分工1"
+        }
+      ]
+    },
+    "steps": [
+      {
+        "selector": "header.header h1",
+        "op": "visible",
+        "value": "true"
+      },
+      {
+        "selector": "header.header h1",
+        "op": "text",
+        "value": "出发前"
+      },
+      {
+        "selector": "input.new-todo",
+        "op": "visible",
+        "value": "true"
+      },
+      {
+        "selector": "input.new-todo",
+        "op": "placeholder",
+        "value": "添加旅行准备事项"
+      },
+      {
+        "selector": "input.new-todo",
+        "op": "click",
+        "value": ""
+      },
+      {
+        "selector": "input.new-todo",
+        "op": "fill",
+        "value": "带护照"
+      },
+      {
+        "selector": "input.new-todo",
+        "op": "press",
+        "value": "Enter"
+      },
+      {
+        "selector": ".todo-list li",
+        "op": "count",
+        "value": "1"
+      },
+      {
+        "selector": ".todo-list li label",
+        "op": "visible",
+        "value": "true"
+      },
+      {
+        "selector": ".todo-list li label",
+        "op": "text",
+        "value": "带护照"
+      }
+    ],
+    "runs": [
+      {
+        "role": "规划分工",
+        "agent": "antigravity",
+        "start": 1797162194794,
+        "end": 1797162251380,
+        "status": "done"
+      },
+      {
+        "role": "交换意见",
+        "agent": "claude",
+        "start": 1797162251383,
+        "end": 1797162256392,
+        "status": "done"
+      },
+      {
+        "role": "交换意见",
+        "agent": "cursor",
+        "start": 1797162251385,
+        "end": 1797162276993,
+        "status": "done"
+      },
+      {
+        "role": "探索",
+        "agent": "claude",
+        "start": 1797162277007,
+        "end": 1797162281045,
+        "status": "done"
+      },
+      {
+        "role": "实现",
+        "agent": "claude",
+        "start": 1797162281049,
+        "end": 1797162284313,
+        "status": "done"
+      },
+      {
+        "role": "复核",
+        "agent": "cursor",
+        "start": 1797162287257,
+        "end": 1797162314539,
+        "status": "done"
+      }
+    ],
+    "duration": 120,
+    "files": [
+      "src/Header.svelte"
+    ],
+    "results": [
+      "Ego 自动页面验收通过（Web · 7 项断言全部通过）"
+    ],
+    "review": "顶部已变成「出发前」，输入框提示是「添加旅行准备事项」。填上「带护照」按回车后，这条会出现在清单里，添加和自动聚焦都还在。下面的筛选和按钮这次保持原样；若整页中英文混在一起看着别扭，以后可以再统一说法。",
+    "status": "approved_then_undone"
+  },
+  {
+    "stack": "next",
+    "request": "只把选中的欢迎标题改成「你好，星桥」，保持语义和结构，直接修改实际渲染组件，交给擅长简单修改的成员实现，验收标题内容及可见性。",
+    "selector": "h1",
+    "plan": {
+      "lead": "antigravity",
+      "reviewer": "cursor",
+      "workers": [
+        {
+          "agent": "claude",
+          "scope": "直接修改 app/page.tsx 中 h1 欢迎标题文本，将「Hello, Next.js!」替换为「你好，星桥」，保持原有 h1 语义标签、组件结构与样式不变，不修改 app/layout.tsx 或其他文件，也不新建静态入口文件。",
+          "files": [
+            "app/page.tsx"
+          ],
+          "label": "分工1"
+        }
+      ]
+    },
+    "steps": [
+      {
+        "selector": "h1",
+        "op": "visible",
+        "value": "true"
+      },
+      {
+        "selector": "h1",
+        "op": "text",
+        "value": "你好，星桥"
+      },
+      {
+        "selector": "h1",
+        "op": "count",
+        "value": "1"
+      }
+    ],
+    "runs": [
+      {
+        "role": "规划分工",
+        "agent": "antigravity",
+        "start": 1797162948783,
+        "end": 1797163001891,
+        "status": "done"
+      },
+      {
+        "role": "交换意见",
+        "agent": "claude",
+        "start": 1797163001896,
+        "end": 1797163005546,
+        "status": "done"
+      },
+      {
+        "role": "交换意见",
+        "agent": "cursor",
+        "start": 1797163001899,
+        "end": 1797163032288,
+        "status": "done"
+      },
+      {
+        "role": "探索",
+        "agent": "claude",
+        "start": 1797163032300,
+        "end": 1797163035052,
+        "status": "done"
+      },
+      {
+        "role": "实现",
+        "agent": "claude",
+        "start": 1797163035055,
+        "end": 1797163037523,
+        "status": "done"
+      },
+      {
+        "role": "复核",
+        "agent": "cursor",
+        "start": 1797163042559,
+        "end": 1797163065314,
+        "status": "done"
+      }
+    ],
+    "duration": 117,
+    "files": [
+      "app/page.tsx"
+    ],
+    "results": [
+      "Ego 自动页面验收通过（Web · 6 项断言全部通过）"
+    ],
+    "review": "首屏那句大标题已经换成「你好，星桥」，还是原来醒目的一行招呼，字完整、逗号也在，没有多出第二句。建议在工作台点「可视化预览」看一眼首屏即可。",
+    "status": "approval"
+  }
+]

@@ -46,10 +46,15 @@ def build(tmp):
     engine.mkdir()
     for name in ('agents','platform','hub','server','refs','autonomous','workspace','ego','visual','plugins'):
         shutil.copyfile(ROOT / (name+'.mjs'), engine / (name+'.mjs'))
-    if (ROOT / 'orchestration.mjs').is_file():
-        shutil.copyfile(ROOT / 'orchestration.mjs', engine / 'orchestration.mjs')
+    # Copy optional 1.0.0 backend modules only when present in the repository.
+    for opt in ('orchestration.mjs','framework.mjs','team.mjs','artifacts.mjs'):
+        if (ROOT / opt).is_file():
+            shutil.copyfile(ROOT / opt, engine / opt)
+    for extra in sorted(ROOT.glob('artifact-*.mjs')):
+        if extra.is_file():
+            shutil.copyfile(extra, engine / extra.name)
     (engine / 'public').mkdir()
-    for name in ('index.html','app.js','diff.js','style.css','vct-embed.js','vct-embed.css'):
+    for name in ('index.html','app.js','diff.js','hub100.js','style.css','vct-embed.js','vct-embed.css'):
         shutil.copyfile(ROOT/'public'/name, engine/'public'/name)
     for name in ('LICENSE','README.md'):
         shutil.copyfile(ROOT/name, app/name)
