@@ -4,6 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AgentHub · 项目协作</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/vct-embed.css">
 </head>
 <body>
 <div id="layout">
@@ -15,6 +16,7 @@
 <main>
  <header id="topbar"></header>
  <div id="route" aria-live="polite"></div>
+ <section id="visualDock" aria-label="点选预览" hidden></section>
  <div id="thread"><div id="feed" aria-live="polite"></div></div>
  <div id="bottom">
   <div id="actionHint"></div>
@@ -35,6 +37,7 @@
 <button id="shade" data-action="dismiss" aria-label="关闭侧栏"></button>
 <dialog id="dialog"></dialog>
 <div id="notice" role="status" hidden></div>
+<script src="/vct-embed.js"></script>
 <script type="module" src="/app.js"></script>
 </body>
 </html>

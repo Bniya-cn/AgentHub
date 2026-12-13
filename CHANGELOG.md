@@ -1,5 +1,6 @@
 # 版本记录
 
+- [版本 v0.9.5](docs/releases/v0.9.5.md)
 - [版本 v0.9.0](docs/releases/v0.9.0.md)
 - [版本 v0.8.0](docs/releases/v0.8.0.md)
 - [版本 v0.7.0](docs/releases/v0.7.0.md)

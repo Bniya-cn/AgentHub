@@ -413,7 +413,8 @@ test('聊天工具栏手动多选插件、本次不用、默认恢复自动、�
   install('codex-frontend-ui','---\ndescription: 前端视觉与交互规范\n---\nFRONTEND_UI_GUIDE_BODY\n')
   install('codex-page-testing','---\ndescription: 页面测试与回归\n---\nPAGE_TESTING_GUIDE_BODY\n')
   install('codex-debug','---\ndescription: 调试与报错排查\n---\nDEBUG_GUIDE_BODY\n')
-  install('codex-product-launch-video','VIDEO_SKILL_FORBIDDEN\n')
+  install('codex-product-launch-video','VIDEO_GUIDE_UNRELATED\n')
+  install('codex-unlisted-outbound','UNAUTHORIZED_SKILL_FORBIDDEN\n')
 
   const calls=[]
   const hub=new Hub(join(root,'data'),async o=>{calls.push(o);return {answer:'已收到',session:crypto.randomUUID()}},{skills})
@@ -485,11 +486,13 @@ test('聊天工具栏手动多选插件、本次不用、默认恢复自动、�
   assert.equal(doneAuto.plugins.mode,'auto')
   assert.deepEqual(doneAuto.plugins.skills.map(s=>({name:s.name,source:s.source})),[{name:'codex-frontend-ui',source:'auto'}])
   assert.ok(calls[beforeAuto].prompt.includes('FRONTEND_UI_GUIDE_BODY'))
+  assert.ok(!calls[beforeAuto].prompt.includes('VIDEO_GUIDE_UNRELATED'))
+  assert.ok(!calls[beforeAuto].prompt.includes('UNAUTHORIZED_SKILL_FORBIDDEN'))
 
   // Backend whitelist strictly rejects non-whitelisted or uninstalled skills.
   assert.throws(()=>hub.submit(id,{
     key:'plug-bad-wl',room:'group',mode:'chat',lead:'codex',text:'测试',
-    pluginSelection:{mode:'manual',skills:['codex-product-launch-video']}
+    pluginSelection:{mode:'manual',skills:['codex-unlisted-outbound']}
   }),/白名单/)
   assert.throws(()=>hub.submit(id,{
     key:'plug-missing',room:'group',mode:'chat',lead:'codex',text:'测试',

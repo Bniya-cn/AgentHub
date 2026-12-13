@@ -44,10 +44,12 @@ def build(tmp):
     runtime.mkdir(parents=True)
     engine = app / 'engine'
     engine.mkdir()
-    for name in ('agents','platform','hub','server','refs','autonomous','workspace','ego','plugins'):
+    for name in ('agents','platform','hub','server','refs','autonomous','workspace','ego','visual','plugins'):
         shutil.copyfile(ROOT / (name+'.mjs'), engine / (name+'.mjs'))
+    if (ROOT / 'orchestration.mjs').is_file():
+        shutil.copyfile(ROOT / 'orchestration.mjs', engine / 'orchestration.mjs')
     (engine / 'public').mkdir()
-    for name in ('index.html','app.js','diff.js','style.css'):
+    for name in ('index.html','app.js','diff.js','style.css','vct-embed.js','vct-embed.css'):
         shutil.copyfile(ROOT/'public'/name, engine/'public'/name)
     for name in ('LICENSE','README.md'):
         shutil.copyfile(ROOT/name, app/name)

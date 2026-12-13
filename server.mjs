@@ -20,10 +20,10 @@ const webhook=process.env.AGENTHUB_GROK_URL
 const key=process.env.AGENTHUB_GROK_KEY
 const grokReady=Boolean(key&&webhook&&URL.canParse(webhook)&&new URL(webhook).protocol==='https:')
 let hub
-const assets=new Map([['/',['index.html','text/html']],['/app.js',['app.js','text/javascript']],['/diff.js',['diff.js','text/javascript']],['/style.css',['style.css','text/css']]])
+const assets=new Map([['/',['index.html','text/html']],['/app.js',['app.js','text/javascript']],['/diff.js',['diff.js','text/javascript']],['/style.css',['style.css','text/css']],['/vct-embed.js',['vct-embed.js','text/javascript']],['/vct-embed.css',['vct-embed.css','text/css']]])
 const app=createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store')
-  res.setHeader('Content-Security-Policy',"default-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'")
+  res.setHeader('Content-Security-Policy',"default-src 'self'; frame-src http://127.0.0.1:*; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'")
   res.setHeader('X-Content-Type-Options','nosniff')
   const json=data=>{res.setHeader('Content-Type','application/json; charset=utf-8');res.end(JSON.stringify(data))}
   try{
@@ -85,7 +85,9 @@ const app=createServer(async(req,res)=>{
     else if(action==='workspaceCheck')return json({result:await hub.workspaceCheck(id,{kind:body.kind,confirm:body.confirm===true})})
     else if(action==='startPreview')return json({preview:await hub.startPreview(id,{target:body.target,task:body.task||null,confirm:body.confirm===true})})
     else if(action==='stopPreview')return json({preview:hub.stopPreview(id)})
-    else if(action==='undoEngineering'||action==='undoAutonomous')hub.undo(id,task)
+    else if(action==='visualStart')return json({preview:await hub.visualStart(id,{entry:body.entry,task:body.task||null,confirm:body.confirm===true})})
+    else if(action==='visualStop')return json({preview:hub.visualStop(id)})
+    else if(action==='undoEngineering'||action==='undoAutonomous'||action==='undoVisual')hub.undo(id,task)
     else if(action==='teamSettings')hub.configure(id,body.teamConfig)
     else if(action==='stop')hub.stop(id,task)
     else if(action==='decide')hub.decide(id,task,body.decision)

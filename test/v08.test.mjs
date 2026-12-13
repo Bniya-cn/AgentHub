@@ -358,6 +358,7 @@ test('项目级开发者与 Vibe 模式持久化并真实影响模型请求，�
   install('codex-debug','---\nname: codex-debug\n---\n先定位首个报错点并最小修复。\n')
   install('codex-product-discovery','---\nname: codex-product-discovery\n---\n从用户目标、首页信息层级和体验痛点分析改进方向。\n')
   install('codex-product-launch-video','SHOULD_NEVER_LOAD_VIDEO_SKILL\n')
+  install('codex-unlisted-outbound','SHOULD_NEVER_LOAD_UNAUTHORIZED_SKILL\n')
   install('codex-unlisted-secret','SHOULD_NOT_LOAD_SECRET_GUIDE\n')
 
   const calls=[]
@@ -401,6 +402,7 @@ test('项目级开发者与 Vibe 模式持久化并真实影响模型请求，�
   assert.match(calls[0].prompt,/Vibe 爱好者/)
   assert.match(calls[0].prompt,/保持清晰视觉层级/)
   assert.ok(!calls[0].prompt.includes('SHOULD_NEVER_LOAD_VIDEO_SKILL'))
+  assert.ok(!calls[0].prompt.includes('SHOULD_NEVER_LOAD_UNAUTHORIZED_SKILL'))
   assert.ok(!calls[0].prompt.includes('SHOULD_NOT_LOAD_SECRET_GUIDE'))
   assert.equal(task1.plugins.enabled,true)
   assert.deepEqual(task1.plugins.skills.map(s=>s.name),['codex-frontend-ui'])
@@ -426,7 +428,7 @@ test('项目级开发者与 Vibe 模式持久化并真实影响模型请求，�
   // Plugin status lists only finite whitelisted skills and marks outbound external plugins as manual/restricted.
   const pStatus=listPluginStatus(hub.project(id),{root,skills,grokReady:true})
   assert.ok(pStatus.availableSkills.includes('codex-frontend-ui'))
-  assert.equal(pStatus.availableSkills.includes('codex-product-launch-video'),false)
+  assert.equal(pStatus.availableSkills.includes('codex-unlisted-outbound'),false)
   assert.equal(pStatus.availableSkills.includes('codex-unlisted-secret'),false)
   assert.ok(pStatus.tools.some(x=>x.id==='node-test'&&x.status==='ready'))
   assert.ok(pStatus.tools.some(x=>x.id==='external-grok'&&x.status==='restricted'))
