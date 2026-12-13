@@ -5,9 +5,11 @@ import {spawn,spawnSync} from 'node:child_process'
 import {mkdirSync,readdirSync,readFileSync,writeFileSync,lstatSync,realpathSync,rmSync,rmdirSync} from 'node:fs'
 import {windows,stopProcess} from './platform.mjs'
 import {folder,readRef,safePath,protectedDoc,isGitMarker,replaceFile,blocked,relativeFile,isTestFile} from './refs.mjs'
+export {unifiedDiff,formatBatchDiffs,truncateDiffNotice} from './public/diff.js'
 
 const hash=s=>createHash('sha256').update(s).digest('hex')
 const textOk=(s,max=65536)=>typeof s==='string'&&s.trim().length>0&&!s.includes('\0')&&Buffer.byteLength(s,'utf8')<=max
+const pnpmProtectedRe=/(?:^|\/)(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.npmrc|vitest\.config\.[cm]?[jt]s|tsconfig(?:\.[^/]+)?\.json)$|(?:^|\/)(?:tests?\/.+\.test\.[cm]?[jt]sx?|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$/i
 
 function makeReporterSource(tag){
   return `const TAG=${JSON.stringify(tag)}
@@ -225,7 +227,7 @@ export function rankSandboxFiles(workDir,allFiles,queryText='',refs=[],testFiles
   const contentTerms=idents.filter(id=>id.raw.length>=4).slice(0,12)
   const contentHit=new Set()
   if(contentTerms.length){
-    const MAX_SCAN_FILES=2000,MAX_SCAN_BYTES=8*1024*1024,MAX_FILE_BYTES=65536
+    const MAX_SCAN_FILES=2000,MAX_SCAN_BYTES=8*1024*1024,MAX_FILE_BYTES=262144
     // Prioritize source subdirectories and path-matched files first if the repo exceeds the scan cap.
     const scanOrder=[...allFiles].sort((a,b)=>{
       const pa=(pathHit.has(a)?2:0)+(/^(?:src|lib|app|packages|public|server|components)\//i.test(a)?1:0)
@@ -261,18 +263,37 @@ export function rankSandboxFiles(workDir,allFiles,queryText='',refs=[],testFiles
   return {files:ranked.slice(0,limit),matched}
 }
 
-export function readSandboxFile(workDir,relPath){
-  const name=typeof relPath==='string'?relativeFile(relPath.trim().replace(/^\.\//,'')):''
+export function readSandboxFile(workDir,relOrSpec){
+  const isSpec=relOrSpec&&typeof relOrSpec==='object'
+  const rawPath=isSpec?relOrSpec.path:relOrSpec
+  const name=typeof rawPath==='string'?relativeFile(rawPath.trim().replace(/^\.\//,'')):''
   if(!safePath(name)||protectedDoc.test(name))return null
   const full=resolve(workDir,name)
   if(!full.startsWith(workDir+sep))return null
   let real,stat
   try{real=realpathSync(full);stat=lstatSync(full)}catch{return null}
-  if(real!==full||stat.isSymbolicLink()||!stat.isFile()||stat.size>65536)return null
+  if(real!==full||stat.isSymbolicLink()||!stat.isFile()||stat.size>262144)return null
   try{
-    const body=new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(full))
-    if(!body.trim()||body.includes('\0'))return null
-    return {path:name,body,bytes:Buffer.byteLength(body,'utf8')}
+    const raw=new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(full))
+    if(!raw.trim()||raw.includes('\0'))return null
+    if(isSpec&&(Number.isInteger(relOrSpec.startLine)||Number.isInteger(relOrSpec.endLine))){
+      const lines=raw.split('\n')
+      const start=Math.max(1,Number.isInteger(relOrSpec.startLine)?relOrSpec.startLine:1)
+      const end=Math.min(lines.length,Number.isInteger(relOrSpec.endLine)?Math.min(relOrSpec.endLine,start+399):Math.min(lines.length,start+249))
+      const slice=lines.slice(start-1,end).join('\n')
+      const body='// '+name+' (lines '+start+'-'+end+' of '+lines.length+')\n'+slice
+      if(Buffer.byteLength(body,'utf8')>65536)return null
+      return {path:name+':'+start+'-'+end,body,bytes:Buffer.byteLength(body,'utf8')}
+    }
+    if(stat.size>65536){
+      // For large source files (>64 KiB), return a bounded preview and total line count so the model can request targeted slices or use edits.
+      const lines=raw.split('\n')
+      const head=lines.slice(0,180).join('\n')
+      const tail=lines.slice(-40).join('\n')
+      const body='// '+name+' ('+lines.length+' lines total; showing 1-180 and tail 40 lines. Use {path,startLine,endLine} to inspect middle sections and edits:[{find,replace}] to patch.)\n'+head+'\n// ... omitted ...\n'+tail
+      return {path:name,body:body.slice(0,48000),bytes:Buffer.byteLength(body.slice(0,48000),'utf8')}
+    }
+    return {path:name,body:raw,bytes:Buffer.byteLength(raw,'utf8')}
   }catch{return null}
 }
 
@@ -293,32 +314,51 @@ function checkAncestorsNoSymlink(rootDir,target){
   return missing
 }
 
-export function validateCandidateChanges(workDir,rawChanges,baselineSet){
+export function validateCandidateChanges(workDir,rawChanges,baselineSet,opts={}){
   if(!Array.isArray(rawChanges)||rawChanges.length<1||rawChanges.length>12)throw Error('请提供 1 至 12 个有效文件改动。')
+  const pnpmMode=Boolean(opts?.pnpmMode)
   const seen=new Set(),changes=[]
   let totalBytes=0
   for(const raw of rawChanges){
     if(!raw||typeof raw!=='object')throw Error('文件改动格式无效。')
     const rel=typeof raw.path==='string'?relativeFile(raw.path.trim().replace(/^\.\//,'')):''
     if(baselineSet.has(rel))throw Error('禁止修改或删除基准测试文件：'+rel)
+    if(pnpmMode&&pnpmProtectedRe.test(rel))throw Error('受保护的工程配置、依赖脚本或测试文件禁止修改：'+rel)
     if(!safePath(rel)||protectedDoc.test(rel))throw Error('仅允许修改或新建工程内的普通源文件：'+(rel||'未知路径'))
     if(seen.has(rel))throw Error('同一文件出现重复改动：'+rel)
     seen.add(rel)
-    const content=raw.content
-    if(!textOk(content,65536))throw Error('改动内容无效，需为 64 KiB 以内的非空 UTF-8 文本：'+rel)
-    totalBytes+=Buffer.byteLength(content,'utf8')
-    if(totalBytes>262144)throw Error('单次自主开发改动总大小超过 256 KiB 上限。')
     const full=resolve(workDir,rel)
     if(!full.startsWith(workDir+sep))throw Error('文件路径超出工程范围：'+rel)
     checkAncestorsNoSymlink(workDir,full)
     const existing=lstatSync(full,{throwIfNoEntry:false})
-    let op='create',before=null,beforeHash=null
+    let op='create',before=null,beforeHash=null,content=''
     if(existing){
       if(existing.isSymbolicLink()||!existing.isFile())throw Error('目标不是普通文件：'+rel)
+      if(existing.size>262144)throw Error('目标文件超过 256 KiB 上限：'+rel)
       before=new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(full))
-      if(content===before)throw Error('文件没有实际改动：'+rel)
       op='modify';beforeHash=hash(before)
     }
+    if(Array.isArray(raw.edits)){
+      // Apply exact unique substring edits in order so large TS files can be patched without full rewrites.
+      if(op!=='modify')throw Error('精确替换仅支持已有文件：'+rel)
+      if(!raw.edits.length||raw.edits.length>20)throw Error('单个文件精确替换项须在 1 至 20 条之间：'+rel)
+      let current=before
+      for(const ed of raw.edits){
+        if(!ed||typeof ed.find!=='string'||!ed.find.length||typeof ed.replace!=='string')throw Error('精确替换项格式无效：'+rel)
+        const first=current.indexOf(ed.find)
+        if(first===-1)throw Error('精确替换未找到目标片段（'+rel+'），请核对原文后重试。')
+        if(current.indexOf(ed.find,first+1)!==-1)throw Error('精确替换片段在文件中匹配多处（'+rel+'），请补充上下文以唯一匹配。')
+        current=current.slice(0,first)+ed.replace+current.slice(first+ed.find.length)
+      }
+      content=current
+      if(!textOk(content,262144))throw Error('精确替换后内容无效或超过 256 KiB：'+rel)
+    }else{
+      content=raw.content
+      if(!textOk(content,65536))throw Error('改动内容无效，需为 64 KiB 以内的非空 UTF-8 文本（大文件请使用 edits 精确替换）：'+rel)
+    }
+    if(op==='modify'&&content===before)throw Error('文件没有实际改动：'+rel)
+    totalBytes+=Buffer.byteLength(content,'utf8')
+    if(totalBytes>524288)throw Error('单次自主开发改动总大小超过 512 KiB 上限。')
     if(/\.[cm]?js$/i.test(rel)){
       const err=checkJsSyntax(content,rel,before)
       if(err)throw Error('JavaScript 语法检查未通过（'+rel+'）：'+err)
@@ -443,7 +483,14 @@ export function runIsolatedTests({sandboxRoot,workDir,tmpDir,homeDir,files,signa
       rmSync(realReporterPath,{force:true})
       return resolveRun({ok:false,runner:'node-test',files,durationMs:0,tests:0,pass:0,fail:0,skipped:0,cancelled:true,timedOut:false,summary:'测试已取消',output:''})
     }
-    const child=spawn(process.execPath,args,{cwd:workDir,env,shell:false,detached:!windows,windowsHide:true,stdio:['ignore','pipe','pipe']})
+    let child
+    try{
+      child=spawn(process.execPath,args,{cwd:workDir,env,shell:false,detached:!windows,windowsHide:true,stdio:['ignore','pipe','pipe']})
+    }catch(err){
+      if(syntheticPkg)rmSync(pkgPath,{force:true})
+      rmSync(realReporterPath,{force:true})
+      return resolveRun({ok:false,runner:'node-test',files,durationMs:Date.now()-start,tests:0,pass:0,fail:0,skipped:0,cancelled:false,timedOut:false,summary:'启动测试进程失败：'+(err.code?err.code+' ':'')+err.message,output:err.message||''})
+    }
     let head='',tail='',totalOut=0,stderr='',errLineBuf='',errLineDrop=false,timedOut=false,cancelled=false,done=false,corruptEvent=false
     const events=[]
     const MAX_HEAD=10240,MAX_TAIL=6144,MAX_ERR=6144,MAX_LINE=8192,MAX_EVENTS=5000
@@ -523,51 +570,10 @@ export function runIsolatedTests({sandboxRoot,workDir,tmpDir,homeDir,files,signa
   })
 }
 
-export function unifiedDiff(before,after,filePath){
-  if(before===null){
-    const lines=after.split('\n')
-    return '--- /dev/null\n+++ b/'+filePath+' (new file)\n@@ -0,0 +1,'+lines.length+' @@\n'+lines.map(l=>'+'+l).join('\n')
-  }
-  const a=before.split('\n'),b=after.split('\n')
-  let head=0,tail=0
-  while(head<a.length&&head<b.length&&a[head]===b[head])head++
-  while(tail<a.length-head&&tail<b.length-head&&a[a.length-1-tail]===b[b.length-1-tail])tail++
-  const am=a.slice(head,a.length-tail),bm=b.slice(head,b.length-tail)
-  const ops=[]
-  for(let i=0;i<head;i++)ops.push({t:' ',l:a[i]})
-  const m=am.length,n=bm.length
-  if(m&&n&&m*n<=250000){
-    const cols=n+1,dp=new Int32Array((m+1)*cols)
-    for(let i=m-1;i>=0;i--)for(let j=n-1;j>=0;j--)dp[i*cols+j]=am[i]===bm[j]?dp[(i+1)*cols+j+1]+1:Math.max(dp[(i+1)*cols+j],dp[i*cols+j+1])
-    let i=0,j=0
-    while(i<m&&j<n){
-      if(am[i]===bm[j]){ops.push({t:' ',l:am[i]});i++;j++}
-      else if(dp[(i+1)*cols+j]>=dp[i*cols+j+1]){ops.push({t:'-',l:am[i]});i++}
-      else{ops.push({t:'+',l:bm[j]});j++}
-    }
-    while(i<m){ops.push({t:'-',l:am[i]});i++}
-    while(j<n){ops.push({t:'+',l:bm[j]});j++}
-  }else{
-    for(let i=0;i<m;i++)ops.push({t:'-',l:am[i]})
-    for(let j=0;j<n;j++)ops.push({t:'+',l:bm[j]})
-  }
-  for(let k=0;k<tail;k++)ops.push({t:' ',l:a[a.length-tail+k]})
-  const keep=new Uint8Array(ops.length)
-  for(let k=0;k<ops.length;k++)if(ops[k].t!==' ')for(let u=Math.max(0,k-3);u<=Math.min(ops.length-1,k+3);u++)keep[u]=1
-  const out=['--- a/'+filePath,'+++ b/'+filePath]
-  let skipping=false
-  for(let k=0;k<ops.length;k++){
-    if(keep[k]){
-      if(skipping){out.push('@@ ... @@');skipping=false}
-      out.push(ops[k].t+ops[k].l)
-    }else skipping=true
-  }
-  return out.join('\n')
-}
-
 export function applyBatch(root,p,dir,changes,baselineTests=[],hooks={}){
   if(!dir||dir!==folder(root,p.id)||!isGitMarker(dir))throw Error('关联工程已变化，请重新选择。')
   if(!Array.isArray(changes)||!changes.length||changes.length>12)throw Error('没有可写回的有效变更。')
+  const pnpmMode=Boolean(hooks?.pnpmMode)
   const baselineSet=new Set()
   // Phase 1: re-verify all selected baseline test hashes and every target path before writing anything.
   for(const b of baselineTests){
@@ -579,7 +585,7 @@ export function applyBatch(root,p,dir,changes,baselineTests=[],hooks={}){
       if(!bTarget.startsWith(dir+sep))throw Error('不支持链接或项目外文件。')
       let real,stat
       try{real=realpathSync(bTarget);stat=lstatSync(bTarget)}catch{throw Error('基准测试文件已变化，请重新运行测试后再审批写回：'+bPath)}
-      if(real!==bTarget||stat.isSymbolicLink()||!stat.isFile()||stat.nlink!==1||stat.size>65536){
+      if(real!==bTarget||stat.isSymbolicLink()||!stat.isFile()||stat.nlink!==1||stat.size>262144){
         throw Error('基准测试文件已变化，请重新运行测试后再审批写回：'+bPath)
       }
       if(hash(readFileSync(bTarget,'utf8'))!==b.hash){
@@ -589,10 +595,10 @@ export function applyBatch(root,p,dir,changes,baselineTests=[],hooks={}){
   }
   const seen=new Set(),prepared=[]
   for(const c of changes){
-    if(!c||typeof c.path!=='string'||baselineSet.has(c.path)||!safePath(c.path)||protectedDoc.test(c.path))throw Error('仅允许修改或新建工程内的普通源文件：'+(c?.path||''))
+    if(!c||typeof c.path!=='string'||baselineSet.has(c.path)||(pnpmMode&&pnpmProtectedRe.test(c.path))||!safePath(c.path)||protectedDoc.test(c.path))throw Error('仅允许修改或新建工程内的普通源文件：'+(c?.path||''))
     if(seen.has(c.path))throw Error('变更列表包含重复文件：'+c.path)
     seen.add(c.path)
-    if(!textOk(c.after,65536))throw Error('写入内容无效：'+c.path)
+    if(!textOk(c.after,262144))throw Error('写入内容无效：'+c.path)
     const target=resolve(dir,c.path)
     if(!target.startsWith(dir+sep))throw Error('不支持链接或项目外文件。')
     const missingDirs=checkAncestorsNoSymlink(dir,target)

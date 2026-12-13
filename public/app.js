@@ -1,3 +1,4 @@
+import {diffLines} from './diff.js'
 const $=selector=>document.querySelector(selector)
 const glyphs={
  fold:'M3 5h18v14H3z M9 5v14', check:'m4 12 5 5L20 6', close:'M6 6l12 12M18 6 6 18',plus:'M12 5v14M5 12h14',
@@ -48,12 +49,36 @@ const engTarget=t=>t?.engineering?t.refs?.find(r=>r.kind==='file'):null
 const engPath=(t,full=false)=>{const f=engTarget(t);if(!f)return '';return full?t.engineering.replace(/[\\/]+$/,'')+'/'+f.name:f.name}
 const autoPhases={queued:'排队中',exploring:'探索文件',implementing:'编写改动',testing:'隔离测试中',reviewing:'队友复核中',revising:'自动修订中',approval:'待审批整批写回',done:'已整批写回',failed:'未完成',stopped:'已停止',rejected:'已拒绝',returned:'已退回',interrupted:'已中断',undone:'已整批撤回'}
 const autoTests=new Map()
-let catalogLoading=''
+let catalogLoading='',wsCheckBusy=false,lastWsCheck=null
+const isVibe=()=>project?.userMode==='vibe'
+const pluginStateLabel={ready:'已就绪',missing:'缺少依赖',restricted:'受限',unavailable:'未配置'}
+function areaLabel(paths){
+ const areas=new Set()
+ for(const p of paths||[]){
+  if(!p)continue
+  if(/^packages\/([^/]+)\//.test(p)){
+   const pkg=p.match(/^packages\/([^/]+)\//)[1]
+   areas.add(pkg.includes('react')?'React 预览页':pkg.includes('vue')?'Vue 预览页':pkg==='core'?'核心功能':'功能模块 '+pkg)
+  }else if(/^public\//.test(p))areas.add('工作台页面')
+  else if(/^tests?\//.test(p))areas.add('自动化验证')
+  else areas.add('工程功能')
+ }
+ return [...areas].slice(0,4)
+}
 function selectedAutoTests(){
+ const wi=project?.workspaceInfo||library?.workspaceInfo
  const available=library?.id===project?.id&&Array.isArray(library.tests)?library.tests:[]
+ const hasPnpm=Boolean(wi&&(wi.kind==='pnpm-workspace'||wi.kind==='vitest-project'))
+ const defaultRunner=hasPnpm&&wi.vitestReady?'pnpm-vitest':available.length?'node-test':hasPnpm?'pnpm-vitest':'node-test'
  const saved=autoTests.get(project?.id)
+ const runner=saved?.runner||defaultRunner
  const files=saved?saved.files.filter(f=>available.includes(f)):[...available]
- return {available,files,confirmed:Boolean(saved?.confirmed&&files.length)}
+ const checks={
+  typecheck:Boolean(saved?.checks?.typecheck&&wi?.typecheckReady),
+  build:Boolean(saved?.checks?.build&&wi?.buildReady)
+ }
+ const ready=runner==='pnpm-vitest'?Boolean(wi?.vitestReady):files.length>0
+ return {runner,available,files,checks,wi,hasPnpm,ready,confirmed:Boolean(saved?.confirmed&&ready)}
 }
 async function ensureCatalog(){
  if(!project||!project.workspace)return null
@@ -65,7 +90,13 @@ async function ensureCatalog(){
   const data=await request('catalog?id='+encodeURIComponent(pid))
   if(project?.id===pid){
    library={id:pid,...data}
-   if(!autoTests.has(pid)&&Array.isArray(data.tests))autoTests.set(pid,{files:[...data.tests],confirmed:false})
+   if(!autoTests.has(pid)){
+    const wi=project.workspaceInfo||data.workspaceInfo
+    const hasPnpm=Boolean(wi&&(wi.kind==='pnpm-workspace'||wi.kind==='vitest-project'))
+    const tests=Array.isArray(data.tests)?data.tests:[]
+    const runner=hasPnpm&&wi.vitestReady?'pnpm-vitest':tests.length?'node-test':hasPnpm?'pnpm-vitest':'node-test'
+    autoTests.set(pid,{runner,files:[...tests],checks:{typecheck:false,build:false},confirmed:false})
+   }
    tools()
   }
   return library
@@ -91,6 +122,64 @@ const attached=()=>references.get(draftKey())||[]
 let candidates=[],token,option=0,lookup=0,library,uploadTarget,loadingRefs=0
 const refKind={skill:'Skill',document:'项目文件',file:'工程文件',upload:'本机文件'}
 const traceOpen=new Map()
+const answerOpen=new Map()
+const errorOpen=new Map()
+function vibeGoalText(t){
+ const raw=String(t?.text||'').split('\n').map(l=>l.trim()).find(Boolean)||''
+ if(!raw)return ''
+ // Prefer the first natural sentence when concise so Vibe goal cards never slice mid-filename.
+ const sent=raw.match(/^[^。！？；!?;\n]{8,64}[。！？；!?;]/)
+ if(sent)return sent[0]
+ if(raw.length<=56)return raw
+ let cut=raw.slice(0,56)
+ if(/[A-Za-z0-9._/\\-]/.test(raw[56]||''))cut=cut.replace(/[A-Za-z0-9._/\\-]+$/,'')
+ cut=cut.replace(/[，、,:：\s]+$/,'').trim()||raw.slice(0,52).trim()
+ return cut+'…'
+}
+function vibeErrorSummary(t,rawErr){
+ const s=String(rawErr||'').trim()
+ const isRepo=Boolean(t?.mode==='autonomous'||t?.engineering)
+ const untouched=isRepo?'原工程未被修改，':'原文件未被修改，'
+ if(/^复核未通过/.test(s))return '复核未通过：队友发现本轮改动存在风险或未完全满足要求。'+untouched+'可调整目标后点击「重新派发」。'
+ if(/Vitest|测试未通过|测试超时|测试用例|测试已取消/.test(s))return '自动验证未通过：临时副本中的测试未全部通过。'+untouched+'可查看原因并点击「重新派发」。'
+ if(/构建未通过|Build 未通过|Typecheck 未通过|语法检查未通过|JSON 格式错误/.test(s))return '工程检查未通过：代码构建或格式校验发现问题。'+untouched+'可点击「重新派发」或展开查看详情。'
+ if(/额度已用尽|未登录|等待超时|任务已停止/.test(s)){
+  const first=s.split('\n')[0].slice(0,80)
+  return first+(first.endsWith('。')?'':'。')+untouched+'可处理后点击「重新派发」。'
+ }
+ const head=vibePreviewText(s.replace(/^复核未通过[：:]\s*/,'')).slice(0,80)
+ return '本轮未能完成：'+head+(head.endsWith('。')||head.endsWith('…')?'':'。')+untouched+'可点击「重新派发」。'
+}
+function renderError(t,vibe){
+ if(!t.error)return ''
+ const who=names[t.runs.find(r=>r.status==='failed')?.agent]||'任务'
+ const raw=/Individual quota reached/.test(t.error)?'额度已用尽，请更换成员后重新派发。':String(t.error)
+ if(!vibe||(raw.length<=140&&!raw.includes('\n'))){
+  return `<div class="problem">${esc(who)}：${esc(raw)}</div>`
+ }
+ const open=errorOpen.get(t.id)===true
+ const summary=vibeErrorSummary(t,raw)
+ return `<div class="problem vibeProblem"><div class="vibeProblemHead"><span class="tag failed">未通过</span><span>${esc(summary)}</span></div><div class="vibeProblemToggle">${act('toggleError',open?'收起完整原因':'查看完整原因',open?'收起完整原因':'查看完整原因','textbtn',t.id)}</div>${open?`<div class="vibeProblemFull">${esc(who)}：${esc(raw)}</div>`:''}</div>`
+}
+function vibePreviewText(s){
+ const clean=String(s||'').replace(/```[\s\S]*?```/g,'').trim()
+ const lines=clean.split('\n').map(l=>l.trim()).filter(l=>l&&!/^#{1,4}\s/.test(l))
+ const base=(lines.slice(0,2).join(' ')||clean).replace(/\s+/g,' ').trim()
+ if(base.length<=130)return base
+ const cut=base.slice(0,130)
+ const stop=Math.max(cut.lastIndexOf('。'),cut.lastIndexOf('！'),cut.lastIndexOf('？'))
+ return stop>=36?cut.slice(0,stop+1):cut+'…'
+}
+function shouldFoldAnswer(s){
+ const text=String(s||'')
+ if(text.length>170||text.includes('```'))return true
+ return text.length>95&&/(?:pnpm\s|vitest\b|packages\/|src\/|\.tsx?\b|font-size|border-radius|--[\w-]+)/i.test(text)
+}
+function renderAnswer(r,vibe){
+ if(!vibe||!shouldFoldAnswer(r.answer))return `<div class="answer">${rich(r.answer)}</div>`
+ if(answerOpen.get(r.id)===true)return `<div class="answer">${rich(r.answer)}</div><div class="answerFoldRow">${act('toggleAnswer','收起完整回复','收起回复','textbtn',r.id)}</div>`
+ return `<div class="answer vibeBrief">${inline(vibePreviewText(r.answer))}</div><div class="answerFoldRow">${act('toggleAnswer','查看完整回复','查看完整回复','textbtn',r.id)}</div>`
+}
 const eventName={launched:'本机进程已启动',session:'会话已建立',turn:'已开始本轮请求',thinking:'正在思考',composing:'正在生成回复',tool:'已请求使用工具',update:'收到执行进度',note:'进度说明',basis:'工作说明'}
 function currentPhase(r){
  const last=r.activity?.at(-1)
@@ -169,34 +258,58 @@ function navigation(){
  ${state.team?act('team','工程协作记录',icon('layers',16)+'工程协作<span class="count">'+state.team.runs.filter(r=>r.status==='done').length+' / '+state.team.runs.length+'</span>','nav'):''}
  <div class="navlabel">项目工具</div>
  ${act('workspace',project.workspace?'关联工程：'+project.workspace:'关联工程',icon('folder',17)+'<span>关联工程</span><small>'+esc(project.workspace?repoName(project.workspace):'未关联')+'</small>','nav doc wsNav'+(project.workspace?' linked':''))}
+ ${project.workspaceInfo&&(project.workspaceInfo.kind==='pnpm-workspace'||project.workspaceInfo.kind==='vitest-project')?act('showWorkspaceTools','工程检查与本地预览',icon('terminal',17)+'<span>检查与预览</span>'+(project.preview?.status==='running'?'<i class="pulse" title="本地预览运行中"></i>':'<small>'+(project.workspaceInfo.vitestReady?'就绪':'缺依赖')+'</small>'),'nav doc wsNav'+(project.preview?.status==='running'?' linked':'')):''}
+ ${act('showPlugins','内置自动插件与工作台能力',icon('layers',17)+'<span>自动插件</span><small>'+(project.autoPlugins!==false?'已开启':'已关闭')+'</small>','nav doc wsNav'+(project.autoPlugins!==false?' linked':''))}
  ${act('external','外部交接',icon('relay',17)+'外部交接','nav')}
  ${act('openFile','查看项目文件',icon('file',17)+'<span>'+esc(project.file)+'</span>','nav doc')}
  `
- $('#sidefoot').innerHTML=act('info','成员与连接',icon('laptop',19)+'<span>本机工作台<small>AgentHub · 0.7.0</small></span>'+icon('right'),'local')
+ $('#sidefoot').innerHTML=act('info','成员与连接',icon('laptop',19)+'<span>本机工作台<small>AgentHub · 0.8.0</small></span>'+icon('right'),'local')
+ const modeSwitch=`<div class="modeSwitch" role="group" aria-label="项目使用模式">${act('setUserMode','开发者模式','开发者',isVibe()?'':'picked','developer')}${act('setUserMode','Vibe 爱好者模式','Vibe',isVibe()?'picked':'','vibe')}</div>`
  $('#topbar').innerHTML=act('nav','打开侧栏',icon('menu',21),'icon navtoggle')+
   (room==='group'?`<div class="roomTitle"><b>#</b> ${esc(project.name)}</div><span class="roommeta" title="${esc(project.workspace||'')}">${activeAgents().length} 位参与${project.workspace?' · 工程 '+esc(repoName(project.workspace)):''}</span>`:avatar(room)+'<div class="roomTitle">'+names[room]+'</div><span class="roommeta">'+source[room]+'</span>')+
-  '<div class="spacer"></div>'+(room==='group'?act('info','群成员',members.map(avatar).join(''),'faces'):'')+
+  '<div class="spacer"></div>'+modeSwitch+(room==='group'?act('info','群成员',members.map(avatar).join(''),'faces'):'')+
   act('showPanel','任务详情',icon('fold',19),'icon')
 }
 function tools(){
- const isDM=room!=='group'
+ const isDM=room!=='group',vibe=isVibe()
  const a=isDM?room:lead
  const engFiles=attached().filter(v=>v.kind==='file')
+ const modeLabel=vibe&&mode==='autonomous'?'直接做并验证':vibe&&mode==='team'?'先聊方案':vibe&&mode==='engineering'?'微调单文件':modes[mode][0]
  $('#tools').innerHTML=`${isDM?'<span class="dmhint">仅当前成员可见</span>':
- act('modes','工作方式',icon(modes[mode][2])+modes[mode][0]+icon('down',12),'tool')+
- (mode==='team'?act('roster','本次分工','<span class="teamNames">'+activeAgents().map(avatar).join('')+'</span>'+(onceTeams.has(project.id)?'临时分工':'分工')+icon('down',12),'tool teamPick'):mode==='image'?'':act('mention',mode==='engineering'||mode==='autonomous'?'开发成员':'点名成员','<b>@</b>'+names[lead]+icon('down',12),'tool'))+
- (['chat','team','image'].includes(mode)?'':act('peer','选择复核人',icon(mode==='parallel'?'split':'arrow',14)+names[peer]+icon('down',12),'tool'))}
- <div class="spacer"></div>${act('skillMenu','引用 Skill','/ Skill','attachTool')}${act('fileMenu',mode==='engineering'&&!isDM?'选择工程文件':'引用文件','@ 文件','attachTool')}<button class="send" aria-label="发送" type="submit">${icon('send',20)}</button>`
+ vibe
+  ?`<div class="vibeEntries" role="group" aria-label="Vibe 工作方式">${act('vibeMode','先聊产品方案与体验，不改原文件','先聊方案',mode==='autonomous'?'':'picked','team')}${act('vibeMode','直接修改并在副本跑验证，确认后再写回','直接做并验证',mode==='autonomous'?'picked':'','autonomous')}</div>`+
+   (mode==='autonomous'
+    ?act('mention','选择开发成员','<b>@</b>'+names[lead]+icon('down',12),'tool')+act('peer','选择复核成员',icon('arrow',14)+names[peer]+icon('down',12),'tool')
+    :act('roster','调整参与成员','<span class="teamNames">'+activeAgents().map(avatar).join('')+'</span>成员'+icon('down',12),'tool teamPick'))
+  :act('modes','工作方式',icon(modes[mode][2])+modeLabel+icon('down',12),'tool')+
+   (mode==='team'?act('roster','本次分工','<span class="teamNames">'+activeAgents().map(avatar).join('')+'</span>'+(onceTeams.has(project.id)?'临时分工':'分工')+icon('down',12),'tool teamPick'):mode==='image'?'':act('mention',mode==='engineering'||mode==='autonomous'?'开发成员':'点名成员','<b>@</b>'+names[lead]+icon('down',12),'tool'))+
+   (['chat','team','image'].includes(mode)?'':act('peer','选择复核人',icon(mode==='parallel'?'split':'arrow',14)+names[peer]+icon('down',12),'tool'))}
+ <div class="spacer"></div>${vibe?'':act('skillMenu','引用 Skill','/ Skill','attachTool')}${act('fileMenu',mode==='engineering'&&!isDM?'选择工程文件':'引用文件','@ 文件','attachTool')}<button class="send" aria-label="发送" type="submit">${icon('send',20)}</button>`
  let ctx=''
  if(!isDM&&mode==='autonomous'){
-  if(!project.workspace)ctx+=`<div class="engBar warn">${icon('folder',14)}<span>请先绑定本机 Git 根目录后再启动自主开发</span>${act('workspace','去关联工程','关联工程','textbtn')}</div>`
+  if(!project.workspace)ctx+=`<div class="engBar warn">${icon('folder',14)}<span>请先绑定本机 Git 根目录后再启动${vibe?'直接做并验证':'自主开发'}</span>${act('workspace','去关联工程','关联工程','textbtn')}</div>`
   else if(library?.id!==project.id){
-   ctx+=`<div class="engBar">${icon('terminal',14)}<span>正在扫描工程基准测试文件…</span></div>`
+   ctx+=`<div class="engBar">${icon('terminal',14)}<span>正在识别工程测试与依赖环境…</span></div>`
    ensureCatalog()
   }else{
    const sel=selectedAutoTests()
-   if(!sel.available.length)ctx+=`<div class="engBar warn">${icon('warn',14)}<span>未发现基准测试文件（test/*.[cm]js 或 *.test.[cm]js），自主开发需至少 1 个测试文件</span>${act('refreshCatalog','重新扫描','刷新','textbtn')}</div>`
-   else ctx+=`<div class="engBar ${sel.files.length&&sel.confirmed?'ready':''}">${icon('terminal',14)}<span>基准测试 <code>node --test</code> · 已选 ${sel.files.length}/${sel.available.length} 个${sel.files.length?'（'+esc(sel.files.slice(0,2).join('、')+(sel.files.length>2?' 等':''))+'）':''}</span>${act('pickAutoTests','选择基准测试','选择测试','textbtn')}<label class="autoCheck"><input type="checkbox" id="confirmAutoBox" ${sel.confirmed?'checked':''}>确认隔离执行</label></div>`
+   if(sel.runner==='pnpm-vitest'){
+    if(!sel.wi?.vitestReady)ctx+=`<div class="engBar warn">${icon('warn',14)}<span>${esc(sel.wi?.issues?.[0]||'缺少 Vitest 或 node_modules，请先在终端运行 pnpm install。')}</span>${sel.available.length?act('pickAutoTests','切换测试方式','切换测试','textbtn'):act('refreshCatalog','重新扫描','刷新','textbtn')}</div>`
+    else{
+     const extras=[sel.checks.build?'构建':'',sel.checks.typecheck?'类型检查':''].filter(Boolean)
+     const desc=vibe
+      ?`将在临时副本运行验证（${extras.length?extras.join(' + ') + ' + ':''}Vitest 全套），确认后才写回`
+      :`受信任工程 <code>Vitest 全套</code>（${sel.wi.vitestFiles.length} 个测试文件${extras.length?' · 含 '+extras.join(' + '):''}）`
+     ctx+=`<div class="engBar ${sel.confirmed?'ready':''}">${icon('terminal',14)}<span>${desc}</span>${act('pickAutoTests','选择验证选项',vibe?'验证设置':'配置验证','textbtn')}<label class="autoCheck"><input type="checkbox" id="confirmAutoBox" ${sel.confirmed?'checked':''}>确认本地执行</label></div>`
+    }
+   }else if(!sel.available.length){
+    ctx+=`<div class="engBar warn">${icon('warn',14)}<span>未发现基准测试文件（test/*.[cm]js 或 *.test.[cm]js），需至少 1 个测试文件才能验证</span>${act('refreshCatalog','重新扫描','刷新','textbtn')}</div>`
+   }else{
+    const desc=vibe
+     ?`将在隔离副本运行 ${sel.files.length} 项测试，通过并经你确认后才写回`
+     :`基准测试 <code>node --test</code> · 已选 ${sel.files.length}/${sel.available.length} 个${sel.files.length?'（'+esc(sel.files.slice(0,2).join('、')+(sel.files.length>2?' 等':''))+'）':''}`
+    ctx+=`<div class="engBar ${sel.files.length&&sel.confirmed?'ready':''}">${icon('terminal',14)}<span>${desc}</span>${act('pickAutoTests','选择基准测试','选择测试','textbtn')}<label class="autoCheck"><input type="checkbox" id="confirmAutoBox" ${sel.confirmed?'checked':''}>确认隔离执行</label></div>`
+   }
   }
  }
  if(!isDM&&mode==='engineering'){
@@ -207,9 +320,10 @@ function tools(){
  }
  if(ref)ctx+=`<div class="reference">${icon('back')}<span>${ref.label} · ${esc(ref.text.slice(0,70))}</span>${act('cancelRef','取消引用',icon('close'),'icon')}</div>`
  $('#context').innerHTML=ctx
- $('#caption').textContent=isDM?'私聊使用独立会话 · Shift + Enter 换行':mode==='team'?names[roster().lead]+' 主持 · '+(roster().strategy==='auto'?'按需邀请成员':'全员参与')+(roster().draft?' · 提交文件草稿':' · 直接在群里回复'):mode==='autonomous'?names[a]+' 自主探索改多文件 → 隔离执行 node --test → '+names[peer]+' 复核（最多返工 2 次）→ 审批后整批写回':mode==='engineering'?names[a]+' 隔离修改 → 自动检查与 '+names[peer]+' 复核 → 你审批后写回原文件':mode==='image'?'使用 Codex 的生图额度 · 发送前确认':mode==='write'?'修改只生成草稿，经你确认后写入 · Shift + Enter 换行':mode==='parallel'?'两位成员独立评审同一版本 · '+names[a]+' 汇总':mode==='relay'?names[a]+' 分工 → '+names[peer]+' 复核 → '+names[a]+' 修订':'仅点名成员回复 · Shift + Enter 换行'
+ const autoRunnerDesc=selectedAutoTests().runner==='pnpm-vitest'?'临时副本运行 Vitest'+(selectedAutoTests().checks.typecheck?'/Typecheck':'')+(selectedAutoTests().checks.build?'/Build':''):'隔离执行 node --test'
+ $('#caption').textContent=isDM?'私聊使用独立会话 · Shift + Enter 换行':vibe?(mode==='autonomous'?'直接做并验证：在临时副本修改并跑完验证，你确认后再写回原工程':'先聊方案：先对齐产品目标、页面板块和体验方案，不修改原文件'):mode==='team'?names[roster().lead]+' 主持 · '+(roster().strategy==='auto'?'按需邀请成员':'全员参与')+(roster().draft?' · 提交文件草稿':' · 直接在群里回复'):mode==='autonomous'?names[a]+' 自主探索改多文件 → '+autoRunnerDesc+' → '+names[peer]+' 复核（最多返工 2 次）→ 审批后整批写回':mode==='engineering'?names[a]+' 隔离修改 → 自动检查与 '+names[peer]+' 复核 → 你审批后写回原文件':mode==='image'?'使用 Codex 的生图额度 · 发送前确认':mode==='write'?'修改只生成草稿，经你确认后写入 · Shift + Enter 换行':mode==='parallel'?'两位成员独立评审同一版本 · '+names[a]+' 汇总':mode==='relay'?names[a]+' 分工 → '+names[peer]+' 复核 → '+names[a]+' 修订':'仅点名成员回复 · Shift + Enter 换行'
  $('#citations').innerHTML=attached().map((v,i)=>'<span class="chip'+(mode==='engineering'&&!isDM&&v.kind==='file'?' targetChip':'')+'">'+act('seeRef','预览 '+v.name,(v.kind==='skill'?'/ ':'@ ')+esc(v.name),'chipName',i)+act('dropRef','移除 '+v.name,icon('close',13),'drop',i)+'</span>').join('')
- input.placeholder=isDM?'给 '+names[room]+' 发私信，- 选 Skill，@ 引用文件…':mode==='autonomous'?'描述需要自主探索、修改或新增的功能需求（可选 @ 引用资料）…':mode==='engineering'?(engFiles.length===1?'描述对 '+engFiles[0].name+' 的改动要求…':'先用 @ 选 1 个已关联工程文件，再描述改动要求…'):'输入任务，- 选 Skill，@ 引用文件或点名成员…'
+ input.placeholder=isDM?'给 '+names[room]+' 发私信，- 选 Skill，@ 引用文件…':vibe?'描述你想实现或优化的产品功能、页面板块和体验目标…':mode==='autonomous'?'描述需要自主探索、修改或新增的功能需求（可选 @ 引用资料）…':mode==='engineering'?(engFiles.length===1?'描述对 '+engFiles[0].name+' 的改动要求…':'先用 @ 选 1 个已关联工程文件，再描述改动要求…'):'输入任务，- 选 Skill，@ 引用文件或点名成员…'
  updateSend()
 }
 function updateSend(){
@@ -256,39 +370,96 @@ function actions(t){
 }
 
 
+function vibeCard(t){
+ if(!isVibe())return ''
+ const auto=t.autonomous,target=engTarget(t)
+ if(!auto&&!target)return ''
+ const delivered=auto?Boolean(auto.changes?.length):Boolean(t.draft)
+ const verifyText=auto
+  ?(auto.lastTest?(auto.lastTest.ok?'已通过：'+auto.lastTest.summary:'未通过：'+auto.lastTest.summary):t.status==='failed'?vibeErrorSummary(t,t.error||'未完成自动验证'):t.status==='running'?'等待完成改动后在临时副本自动验证…':'尚未运行自动验证')
+  :(t.validation||(t.status==='failed'?vibeErrorSummary(t,t.error||'未通过检查'):'等待复核'))
+ const nextStep=t.status==='approval'?(project.workspaceInfo?.previewReady?'可先在临时副本构建并启动本地预览核对效果，再点「审阅并整批写回」正式生效。':'请核对变更说明与验证结果，确认后才会写入原工程。')
+  :t.status==='failed'?'原工程未被修改。请查看下方真实失败原因，调整目标后点击「重新派发」。'
+  :auto?.written&&!auto.undone?'已应用到工程，如有异常可随时点击「撤回整批写回」。'
+  :auto?.undone?'已整批撤回，原工程已恢复。'
+  :t.status==='running'||t.status==='queued'?'等待成员完成当前步骤，可随时点击「停止」。':'可继续围绕该结果提出下一步改进。'
+ if(!delivered){
+  // Before candidate delivery, describe the user's goal and current stage rather than exposing pre-read directories as product changes.
+  const stageDesc={
+   queued:'排队等待开始，尚未修改任何文件',
+   exploring:'正在理解目标并查找相关代码，尚未产生改动',
+   implementing:'正在临时副本编写改动，原工程未受影响',
+   testing:'正在临时副本运行自动验证',
+   reviewing:'正在由队友复核候选改动与验证结果',
+   revising:'根据验证或复核反馈自动修正中'
+  }
+  const progressText=auto
+   ?(stageDesc[auto.phase]||(statuses[t.status]+'（未产生可写回改动，原工程未变）'))
+   :(t.status==='running'?'正在隔离副本修改并等待检查（原工程未变）':statuses[t.status]+'（原工程未变）')
+  return `<div class="vibeCard">
+   <div><b>本次目标</b><span>${esc(vibeGoalText(t))}</span></div>
+   <div><b>当前进展</b><span>${esc(progressText)}</span></div>
+   <div><b>验证结果</b><span class="${auto?.lastTest?.ok?'okText':t.status==='failed'||auto?.lastTest?.ok===false?'errText':''}">${esc(verifyText)}</span></div>
+   <div><b>下一步</b><span>${esc(nextStep)}</span></div>
+  </div>`
+ }
+ const changedPaths=auto?auto.changes.map(c=>c.path):[target.name]
+ const areas=areaLabel(changedPaths)
+ const implRun=t.runs.findLast(r=>r.status==='done'&&r.answer&&(r.role==='实现'||r.role.startsWith('修订')))
+ const changeSummary=(implRun?.answer?implRun.answer.split('\n')[0].slice(0,110):'已准备好 '+changedPaths.length+' 处改动')+(areas.length?'（涉及 '+areas.join('、')+'）':'')
+ const pathFold=`<details class="techFold"><summary>展开具体改动路径（${changedPaths.length} 个文件）</summary><p class="quiet">${changedPaths.map(p=>'<code>'+esc(p)+'</code>').join('、')}</p></details>`
+ const quickPreview=t.status==='approval'&&auto&&project.workspaceInfo?.previewReady
+  ?`<div class="vibePreviewRow">${project.workspaceInfo.previews.includes('react')?act('startPreview','先构建副本并启动 React 本地预览',icon('laptop',13)+'构建并预览 React','minor','react:'+t.id):''}${project.workspaceInfo.previews.includes('vue')?act('startPreview','先构建副本并启动 Vue 本地预览',icon('laptop',13)+'构建并预览 Vue','minor','vue:'+t.id):''}</div>`:''
+ return `<div class="vibeCard">
+  <div><b>体验变化</b><span>${esc(changeSummary)}</span></div>
+  <div><b>验证结果</b><span class="${auto?.lastTest?.ok?'okText':t.status==='failed'||auto?.lastTest?.ok===false?'errText':''}">${esc(verifyText)}</span></div>
+  <div><b>下一步</b><span>${esc(nextStep)}</span></div>
+  ${quickPreview}
+  ${pathFold}
+ </div>`
+}
 function timeline(t,i){
- const dm=t.room!=='group'
+ const dm=t.room!=='group',vibe=isVibe()
  const target=engTarget(t),fullTarget=engPath(t,true)
  const auto=t.autonomous
  const engState=t.undone?'已撤回至原文 · '+when(t.undone):t.written?'已写回工程 · '+when(t.written):t.status==='approval'?'复核通过 · 待你批准写回原文件':'隔离副本运行 · 审批前不改原文件'
  const autoChanges=auto?.changes||[]
  const autoMod=autoChanges.filter(c=>c.op==='modify').length,autoNew=autoChanges.filter(c=>c.op==='create').length
  const autoState=auto?(auto.undone?'已整批撤回 · '+when(auto.undone):auto.written?'已整批写回 · '+when(auto.written):autoPhases[auto.phase]||statuses[t.status]):''
+ const runnerTag=auto?.testSuite?.runner==='pnpm-vitest'?'Vitest / pnpm':'node --test'
+ const autoSkills=t.plugins?.skills||[]
  return `<article id="job-${t.id}">
  <div class="jobline">${act('select','查看此任务',icon((modes[t.mode]||external)[2],14)+' '+(modes[t.mode]||external)[0]+(auto?' · '+esc(repoName(t.workspace)):target?' · '+esc(target.name):t.version?' · v'+t.version:'')+(t.parent?' · 接续':'')+' '+icon('right',13),'jobtitle',t.id)}${badge(t)}<time>${when(t.at)}</time></div>
  ${t.refs?.length?'<div class="sentRefs">'+t.refs.map((v,i)=>act('refHistory','查看引用 '+v.name,(v.kind==='skill'?'/ ':'@ ')+esc(v.name),'chipName',t.id+':'+i)).join('')+'</div>':''}
- ${auto?`<div class="engTarget autoTarget" title="${esc(t.workspace||'')}">${icon('terminal',14)}<span class="engTargetPath"><strong>${esc(repoName(t.workspace))}</strong><small>${esc(autoState)} · 探索 ${auto.explored?.length||0} 文件 · 修订 ${auto.revisions||0}/${auto.maxRevisions??2} · 测试 ${auto.testSuite?.files?.length||0} 项</small></span></div>`:''}
- ${target?`<div class="engTarget" title="${esc(fullTarget)}">${icon('code',14)}<span class="engTargetPath"><strong>${esc(target.name)}</strong><small>${esc(repoName(t.engineering))} · ${esc(engState)}</small></span></div>`:''}
+ ${autoSkills.length?`<div class="pluginStrip">${icon('layers',12)}<span>本轮生效指南：${autoSkills.map(s=>esc(s.name)+'（'+(s.source==='manual'?'手动':'自动')+'）').join('、')}</span></div>`:''}
+ ${vibeCard(t)}
+ ${auto&&!vibe?`<div class="engTarget autoTarget" title="${esc(t.workspace||'')}">${icon('terminal',14)}<span class="engTargetPath"><strong>${esc(repoName(t.workspace))}</strong><small>${esc(autoState)} · 探索 ${auto.explored?.length||0} 文件 · 修订 ${auto.revisions||0}/${auto.maxRevisions??2} · ${esc(runnerTag)}</small></span></div>`:''}
+ ${target&&!vibe?`<div class="engTarget" title="${esc(fullTarget)}">${icon('code',14)}<span class="engTargetPath"><strong>${esc(target.name)}</strong><small>${esc(repoName(t.engineering))} · ${esc(engState)}</small></span></div>`:''}
  <div class="mine"><div>${t.imported?'<strong>工程回执 · 已同步</strong><br>':''}${rich(t.text)}</div></div>
  ${t.runs.map((r,j)=>`<section class="reply">
  ${avatar(r.agent)}<div><div class="who"><strong>${names[r.agent]}</strong>${r.agent==='claude'?'<span class="model">DeepSeek</span>':''} <small>${esc(r.role)}</small><time>${time(r.start)}</time></div>
- ${t.mode==='external'?'':trace(r,false,t)}
- ${r.answer?`<div class="answer">${rich(r.answer)}</div><div class="replytools">${act('copy','复制',icon('copy',13)+'复制','textbtn',r.id)}${dm?act('share','转入项目群',icon('relay',14)+'转入项目群','textbtn',r.id):''}</div>`:r.status==='running'?'':'<small>'+statuses[r.status]+'</small>'}
+ ${t.mode==='external'?'':vibe?'<details class="techFold"><summary>展开执行过程 · '+duration(r)+'</summary>'+trace(r,false,t)+'</details>':trace(r,false,t)}
+ ${r.answer?`${renderAnswer(r,vibe)}<div class="replytools">${act('copy','复制',icon('copy',13)+'复制','textbtn',r.id)}${dm?act('share','转入项目群',icon('relay',14)+'转入项目群','textbtn',r.id):''}</div>`:r.status==='running'?'':'<small>'+statuses[r.status]+'</small>'}
  ${r.handoff?`<div class="transfer">${icon('arrow',15)}<div><b>交给 ${names[t.peer]}</b>${esc(r.handoff)}</div></div>`:''}
  </div></section>`).join('')}
  ${t.picture&&t.status==='done'?`<div class="art"><img src="${pictureURL(t)}" alt="Codex 生成的图片" loading="lazy">${act('savePicture','下载图片',icon('download',15)+'下载 PNG','minor',t.id)}</div>`:''}
  ${t.status==='queued'?'<p class="quiet">正在排队，上一项处理完后自动开始。</p>':''}
  ${t.mode==='external'?'<p class="quiet">'+names[t.lead]+' · '+(delivery[t.delivery]||'手动交接，未自动发送或核验远端任务。')+(t.delivery?'。停止跟进只影响本机。':'')+'</p>':''}
- ${auto?.lastTest?`<div class="autoTest ${auto.lastTest.ok?'ok':'fail'}"><div class="autoTestHead">${icon(auto.lastTest.ok?'check':'close',14)}<strong>${esc(auto.lastTest.summary)}</strong><span>node --test · ${elapsed(auto.lastTest.durationMs||0)}</span></div>${auto.lastTest.output?`<details class="autoLog"${!auto.lastTest.ok&&t.status==='failed'?' open':''}><summary>查看测试输出</summary><pre>${esc(auto.lastTest.output)}</pre></details>`:''}</div>`:''}
+ ${auto?.lastTest?`<div class="autoTest ${auto.lastTest.ok?'ok':'fail'}"><div class="autoTestHead">${icon(auto.lastTest.ok?'check':'close',14)}<strong>${esc(auto.lastTest.summary)}</strong><span>${esc(runnerTag)} · ${elapsed(auto.lastTest.durationMs||0)}</span></div>${auto.lastTest.output?`<details class="autoLog"${!auto.lastTest.ok&&t.status==='failed'&&!vibe?' open':''}><summary>${vibe?'展开终端验证日志':'查看测试输出'}</summary><pre>${esc(auto.lastTest.output)}</pre></details>`:''}</div>`:''}
  ${t.engineering&&t.validation&&!t.error?`<div class="engCheck ${t.draft?'ok':''}">${icon(t.draft?'check':'clock',14)}<span>${esc(t.validation)}</span></div>`:''}
- ${t.error?`<div class="problem">${esc(names[t.runs.find(r=>r.status==='failed')?.agent]||'任务')}：${esc(/Individual quota reached/.test(t.error)?'额度已用尽，请更换成员后重新派发。':t.error)}</div>`:''}
+ ${renderError(t,vibe)}
  ${t.stale?'<div class="aged">文件已更新，此结果基于旧版本。</div>':''}
- ${autoChanges.length?act('review','查看整批工程差异',icon('terminal',18)+'<span class="filecardName">共 '+autoChanges.length+' 个文件（修改 '+autoMod+' · 新增 '+autoNew+'）</span><span class="spacer"></span>'+(auto.undone?'已整批撤回 · 查看差异':auto.written?'已整批写回 · 查看差异':'查看差异并整批审批')+icon('right'),'filecard',t.id):''}
+ ${autoChanges.length?act('review','查看整批工程差异',icon('terminal',18)+'<span class="filecardName">'+(vibe?'本次改动涉及 '+autoChanges.length+' 个文件（可展开代码差异）':'共 '+autoChanges.length+' 个文件（修改 '+autoMod+' · 新增 '+autoNew+'）')+'</span><span class="spacer"></span>'+(auto.undone?'已整批撤回 · 查看':auto.written?'已整批写回 · 查看':'审阅并确认写回')+icon('right'),'filecard',t.id):''}
  ${t.draft?act('review',t.engineering?'查看工程改动差异':'查看文件变更',icon(t.engineering?'code':'file',18)+'<span class="filecardName">'+esc(target?target.name:project.file)+'</span><span class="spacer"></span>'+(t.engineering?(t.undone?'已撤回 · 查看差异':t.written?'已写回 · 查看差异':'查看差异并审批'):(t.applied?'已写入 v'+t.applied:'查看草稿'))+icon('right'),'filecard',t.id):''}
  <div class="jobactions">${actions(t)}</div></article>`
 }
 function empty(){
- const dm=room!=='group'
+ const dm=room!=='group',vibe=isVibe()
+ if(!dm&&vibe)return `<div class="empty"><div class="emptyAv">${members.map(avatar).join('')}</div>
+  <h1>想先推进哪个产品目标？</h1>
+  <p>直接输入想法即可，切换工作方式会保留你已输入的内容。需要写回代码前，始终由你亲自确认。</p>
+  <div class="suggest">${act('vibeMode','先聊产品方案与体验',icon('group',19)+'<span>先聊方案<small>对齐目标、页面板块与体验重点，不改原文件</small></span>'+icon('right'),'example','team')}
+  ${project.workspace?act('vibeMode','直接修改并运行验证',icon('terminal',19)+'<span>直接做并验证<small>在临时副本修改并跑完验证，确认后再写回</small></span>'+icon('right'),'example','autonomous'):act('workspace','先关联工程',icon('folder',19)+'<span>关联本机工程目录<small>绑定后即可直接修改、跑验证并本地预览</small></span>'+icon('right'),'example')}</div></div>`
  return `<div class="empty"><div class="emptyAv">${dm?avatar(room):members.map(avatar).join('')}</div>
  <h1>${dm?'和 '+names[room]+' 私聊':'这次让谁来接手？'}</h1>
  <p>${dm?'这里的消息不会自动进入项目群。':'在输入框下方选择负责人和复核人，或切换到单独对话。'}</p>
@@ -341,6 +512,7 @@ function details(){
  </div>
  ${auto?.explored?.length?'<details class="assigned"><summary>已探索文件（'+auto.explored.length+'）</summary>'+auto.explored.map(f=>'<p><code>'+esc(f)+'</code></p>').join('')+'</details>':''}
  ${auto?.testSuite?.files?.length?'<details class="assigned"><summary>基准测试（'+auto.testSuite.files.length+'）</summary>'+auto.testSuite.files.map(f=>'<p><code>'+esc(f)+'</code></p>').join('')+'</details>':''}
+ ${t.plugins?`<details class="assigned"><summary>本轮插件与能力（${t.plugins.skills?.length||0} 项指南）</summary>${t.plugins.skills?.length?t.plugins.skills.map(s=>'<p><b>'+esc(s.name)+'</b> · '+esc(s.reason)+'</p>').join(''):'<p class="quiet">'+(t.plugins.enabled?'本轮未命中额外指南插件':'项目已关闭自动插件')+'</p>'}</details>`:''}
  ${t.assignments?.length?'<details class="assigned"><summary>查看本轮分工</summary>'+t.assignments.map(s=>'<p><b>'+names[s.agent]+'</b> · '+esc(s.job)+'</p>').join('')+'</details>':''}
  ${t.mode==='parallel'&&t.runs.length>1?'<p class="quiet">独立评审 · 共享同一基线</p>':''}
  </div>
@@ -357,12 +529,17 @@ function panel(){
  el.querySelector('.content').scrollTop=pos
 }
 function draw(scroll=false){
+ document.body.classList.toggle('vibeMode',isVibe())
  const box=$('#thread'),pos=box.scrollTop
  const end=pos+box.clientHeight>box.scrollHeight-100
  navigation();panel();tools();route()
  $('#feed').innerHTML=tasks().length?tasks().map(timeline).join(''):empty()
  const waiting=project.tasks.find(t=>t.status==='approval')
- $('#actionHint').innerHTML=waiting?act('review',waiting.mode==='autonomous'?'有一项自主开发改动待你批准整批写回':waiting.engineering?'有一项工程改动待你批准写回':'有一项草稿待你确认',icon('inbox')+(waiting.mode==='autonomous'?'有一项自主开发改动（'+(waiting.autonomous?.changes?.length||0)+' 个文件）待批准整批写回':waiting.engineering?'有一项工程改动（'+esc(engTarget(waiting)?.name||'文件')+'）待批准写回':'有一份文件草稿待确认')+' <strong>立即审阅 →</strong>','hint',waiting.id):''
+ const prev=project.preview?.status==='building'
+  ?`<div class="previewBanner building">${icon('clock',15)}<span>正在临时副本构建工作区，构建完成后将启动本地 ${project.preview.target==='vue'?'Vue':'React'} 预览（不改动原工程）…</span>${act('stopPreview','取消构建并停止预览','停止预览','textbtn danger')}</div>`
+  :project.preview?.status==='running'
+  ?`<div class="previewBanner">${icon('laptop',15)}<span>本地 ${project.preview.target==='vue'?'Vue':'React'} 预览运行中：<code>${esc(project.preview.url)}</code>${project.preview.taskId?'（含候选改动）':''}${project.preview.built?' · 已完成副本构建':''}</span>${act('showWorkspaceTools','查看预览回执','查看详情','textbtn')}${act('stopPreview','停止本地预览','停止预览','textbtn danger')}</div>`:''
+ $('#actionHint').innerHTML=prev+(waiting?act('review',waiting.mode==='autonomous'?'有一项自主开发改动待你批准整批写回':waiting.engineering?'有一项工程改动待你批准写回':'有一项草稿待你确认',icon('inbox')+(waiting.mode==='autonomous'?'有一项自主开发改动（'+(waiting.autonomous?.changes?.length||0)+' 个文件）待批准整批写回':waiting.engineering?'有一项工程改动（'+esc(engTarget(waiting)?.name||'文件')+'）待批准写回':'有一份文件草稿待确认')+' <strong>立即审阅 →</strong>','hint',waiting.id):'')
  box.scrollTop=end||scroll?box.scrollHeight:pos
 }
 function showLog(r){
@@ -383,40 +560,6 @@ function modal(title,body,buttons='',wide=false){
  dialog.innerHTML=`<div class="dialogTitle"><h2>${esc(title)}</h2>${act('close','关闭',icon('close',20),'icon')}</div>
  <div class="dialogBody">${body}</div>${buttons?'<footer>'+buttons+'</footer>':''}`
  if(!dialog.open)dialog.showModal()
-}
-function diffLines(before,after){
- const a=before.split('\n'),b=after.split('\n')
- let head=0,tail=0
- while(head<a.length&&head<b.length&&a[head]===b[head])head++
- while(tail<a.length-head&&tail<b.length-head&&a[a.length-1-tail]===b[b.length-1-tail])tail++
- const ops=[]
- for(let i=0;i<head;i++)ops.push({type:'same',oldNo:i+1,newNo:i+1,text:a[i]})
- const am=a.slice(head,a.length-tail),bm=b.slice(head,b.length-tail)
- const m=am.length,n=bm.length
- if(m&&n&&m*n<=250000){
-  const cols=n+1,dp=new Int32Array((m+1)*cols)
-  for(let i=m-1;i>=0;i--){
-   for(let j=n-1;j>=0;j--){
-    dp[i*cols+j]=am[i]===bm[j]?dp[(i+1)*cols+j+1]+1:Math.max(dp[(i+1)*cols+j],dp[i*cols+j+1])
-   }
-  }
-  let i=0,j=0
-  while(i<m&&j<n){
-   if(am[i]===bm[j]){ops.push({type:'same',oldNo:head+i+1,newNo:head+j+1,text:am[i]});i++;j++}
-   else if(dp[(i+1)*cols+j]>=dp[i*cols+j+1]){ops.push({type:'del',oldNo:head+i+1,newNo:null,text:am[i]});i++}
-   else{ops.push({type:'add',oldNo:null,newNo:head+j+1,text:bm[j]});j++}
-  }
-  while(i<m){ops.push({type:'del',oldNo:head+i+1,newNo:null,text:am[i]});i++}
-  while(j<n){ops.push({type:'add',oldNo:null,newNo:head+j+1,text:bm[j]});j++}
- }else{
-  for(let i=0;i<m;i++)ops.push({type:'del',oldNo:head+i+1,newNo:null,text:am[i]})
-  for(let j=0;j<n;j++)ops.push({type:'add',oldNo:null,newNo:head+j+1,text:bm[j]})
- }
- for(let k=0;k<tail;k++){
-  const oi=a.length-tail+k,ni=b.length-tail+k
-  ops.push({type:'same',oldNo:oi+1,newNo:ni+1,text:a[oi]})
- }
- return ops
 }
 function renderDiff(before,after){
  if(before===null){
@@ -463,13 +606,58 @@ function showWorkspace(){
  if(field){field.focus();field.setSelectionRange(field.value.length,field.value.length)}
 }
 function showAutoTests(forSubmit=false){
- const sel=selectedAutoTests()
- modal(forSubmit?'确认启动自主开发与隔离测试':'选择基准测试文件',
-  `<p class="quiet">将在隔离副本中以 Node 受限权限模式执行固定命令 <code>node --test --permission --test-isolation=none</code>（不经 shell，仅授予副本读取与独立临时目录写入，未授予子进程和网络权限）。基准测试文件受校验保护，不会作为改动目标写回。</p>
-  <div class="engPath currentWs">${esc(project.workspace||'')}</div>
-  ${sel.available.length?`<div class="autoTestList">${sel.available.map(f=>`<label class="checkbox"><input type="checkbox" name="autoTestFile" value="${esc(f)}" ${sel.files.includes(f)?'checked':''}><code>${esc(f)}</code></label>`).join('')}</div>`:'<p class="problem">未在已关联工程中发现可用测试文件（test/*.[cm]js 或 *.test.[cm]js）。</p>'}
-  <p class="problem" id="autoTestErr" hidden></p>`,
-  act('close','取消','取消','minor')+(sel.available.length?(forSubmit?act('confirmAutoSend','确认并开始自主开发','确认并开始自主开发','primary'):act('saveAutoTests','保存测试选择','保存选择','primary')):''))
+ const sel=selectedAutoTests(),wi=sel.wi,isPnpm=sel.runner==='pnpm-vitest'
+ const switcher=sel.hasPnpm&&sel.available.length
+  ?`<div class="runnerTabs">${act('pickAutoRunner','Vitest / pnpm 受信任工程','Vitest / pnpm（受信任工程）',isPnpm?'picked':'','pnpm-vitest')}${act('pickAutoRunner','Node 隔离单测','node --test（受限权限）',!isPnpm?'picked':'','node-test')}</div>`:''
+ let body=''
+ if(isPnpm){
+  body=`<p class="quiet"><strong>受信任本机工程模式</strong>：将在临时工程副本中执行已安装的本机 Vitest / pnpm 工具（复用已有 <code>node_modules</code> 并把工作区包链接指向副本，不会自动安装依赖，也不会直接写入原工程）。此模式权限高于 Node <code>--permission</code> 受限模式，请仅在受信任工程中确认。</p>
+   <div class="engPath currentWs">${esc(project.workspace||'')}</div>
+   ${wi?.vitestReady?`<div class="autoTestList">
+    <p class="quiet">执行顺序：工作区 Build（如勾选）→ Typecheck（如勾选）→ <code>vitest run</code>（已发现 ${wi.vitestFiles.length} 个测试文件，测试与配置文件受保护禁止改写）。勾选 Build 可支持尚未构建的工作区。</p>
+    <label class="checkbox"><input type="checkbox" id="optBuild" ${sel.checks.build?'checked':''} ${wi.buildReady?'':'disabled'}>先运行工作区构建 <code>${esc(wi.scripts.build||'未配置')}</code>${wi.buildReady?'':' <small>（缺少 pnpm 或依赖）</small>'}</label>
+    <label class="checkbox"><input type="checkbox" id="optTypecheck" ${sel.checks.typecheck?'checked':''} ${wi.typecheckReady?'':'disabled'}>运行类型检查 <code>${esc(wi.scripts.typecheck||'未配置')}</code>${wi.typecheckReady?'':' <small>（缺少 pnpm 或依赖）</small>'}</label>
+   </div>`:`<p class="problem">${esc(wi?.issues?.[0]||'缺少已安装的 Vitest 或 node_modules，请先在终端运行 pnpm install。')}</p>`}`
+ }else{
+  body=`<p class="quiet">将在隔离副本中以 Node 受限权限模式执行固定命令 <code>node --test --permission --test-isolation=none</code>（不经 shell，仅授予副本读取与独立临时目录写入，未授予子进程和网络权限）。基准测试文件受校验保护，不会作为改动目标写回。</p>
+   <div class="engPath currentWs">${esc(project.workspace||'')}</div>
+   ${sel.available.length?`<div class="autoTestList">${sel.available.map(f=>`<label class="checkbox"><input type="checkbox" name="autoTestFile" value="${esc(f)}" ${sel.files.includes(f)?'checked':''}><code>${esc(f)}</code></label>`).join('')}</div>`:'<p class="problem">未在已关联工程中发现可用测试文件（test/*.[cm]js 或 *.test.[cm]js）。</p>'}`
+ }
+ const canConfirm=isPnpm?Boolean(wi?.vitestReady):sel.available.length>0
+ modal(forSubmit?'确认启动自主开发与本地验证':'配置自主开发验证方式',
+  switcher+body+'<p class="problem" id="autoTestErr" hidden></p>',
+  act('close','取消','取消','minor')+(canConfirm?(forSubmit?act('confirmAutoSend','确认并开始自主开发','确认并开始自主开发','primary',forSubmit?'1':''):act('saveAutoTests','保存验证配置','保存配置','primary')):''))
+}
+function showPlugins(){
+ const ps=project.pluginStatus||{enabled:true,availableSkills:[],tools:[]}
+ modal('内置自动插件与工作台能力',
+  `<p class="quiet">按当前意图从有限明确白名单匹配本机已安装的私有指南（<code>~/.codex/skills/codex-*/SKILL.md</code>，排除视频、营销与外发敏感类），无需每次输入 <code>@</code> 或 <code>/</code>。普通问候不强塞，手动引用始终优先；只读注入工作指南，不会自动授予命令、联网、生图、外发数据或安装权限。</p>
+  <label class="checkbox"><input type="checkbox" id="autoPluginsToggle" ${ps.enabled?'checked':''}><strong>当前项目默认启用自动插件</strong></label>
+  <h4>已识别的本机白名单技能（${ps.availableSkills.length}）</h4>
+  ${ps.availableSkills.length?'<div class="pluginChips">'+ps.availableSkills.map(s=>'<span class="chip"><span class="chipName">/ '+esc(s)+'</span></span>').join('')+'</div>':'<p class="quiet">当前本机未发现白名单内的私有技能目录。</p>'}
+  <h4>工作台内置检查与外部能力状态</h4>
+  <div class="toolStatusList">${ps.tools.map(x=>`<div class="toolStatusRow"><span class="tag ${x.status==='ready'?'done':x.status==='missing'?'failed':'queued'}">${esc(pluginStateLabel[x.status]||x.status)}</span><div><strong>${esc(x.label)}</strong><small>${esc(x.detail)}</small></div></div>`).join('')}</div>`,
+  act('close','关闭','完成','minor'))
+}
+function showWorkspaceTools(){
+ const wi=project.workspaceInfo
+ if(!project.workspace||!wi)return showWorkspace()
+ const prev=project.preview
+ modal('工程检查与本地预览',
+  `<p class="quiet">所有检查与预览均在临时工程副本中运行（复用已安装依赖，不自动安装，不直接改动原工程）。本地预览仅监听 <code>127.0.0.1</code>，支持随时停止，并在超时或退出工作台时自动清理。</p>
+  <div class="engPath currentWs">${esc(project.workspace)}</div>
+  ${wi.issues?.length?'<div class="problem">'+esc(wi.issues.join('\n'))+'</div>':''}
+  <h4>受信任工程检查（点击即确认在临时副本运行）</h4>
+  <div class="row"><button type="button" class="minor" data-action="runWsCheck" data-id="typecheck"${wsCheckBusy||!wi.typecheckReady?' disabled':''}>${icon('terminal',14)}运行 Typecheck</button><button type="button" class="minor" data-action="runWsCheck" data-id="build"${wsCheckBusy||!wi.buildReady?' disabled':''}>${icon('layers',14)}运行工作区 Build</button></div>
+  ${wsCheckBusy?'<p class="quiet">正在临时副本中执行检查，请稍候…</p>':''}
+  ${lastWsCheck?`<div class="autoTest ${lastWsCheck.ok?'ok':'fail'}" style="margin-left:0"><div class="autoTestHead">${icon(lastWsCheck.ok?'check':'close',14)}<strong>${esc(lastWsCheck.summary)}</strong><span>${elapsed(lastWsCheck.durationMs||0)}</span></div>${lastWsCheck.output?'<details class="autoLog" open><summary>查看检查输出</summary><pre>'+esc(lastWsCheck.output)+'</pre></details>':''}</div>`:''}
+  <h4>本地开发预览（仅监听 127.0.0.1）</h4>
+  <p class="quiet">点击启动预览即确认：工作台会先在临时副本执行工作区构建（<code>pnpm build</code>），构建成功后才启动仅监听 <code>127.0.0.1</code> 的开发服务，不会覆盖原工程，可随时停止。</p>
+  ${prev?.status==='building'?`<div class="engBar">${icon('clock',14)}<span>正在临时副本执行工作区构建，随后启动 ${prev.target==='vue'?'Vue':'React'} 本地预览…</span>${act('stopPreview','停止构建与预览','停止预览','minor danger')}</div>`
+   :prev?.status==='running'?`<div class="engBar ready">${icon('laptop',14)}<span>${prev.target==='vue'?'Vue':'React'} 预览运行中：<code>${esc(prev.url)}</code>${prev.taskId?'（含候选改动）':''}${prev.built?' · 副本已构建':''}</span>${act('stopPreview','停止预览','停止预览','minor danger')}</div>${prev.log?'<details class="autoLog"><summary>查看预览日志</summary><pre>'+esc(prev.log)+'</pre></details>':''}`
+   :prev?.error?`<div class="problem">${esc(prev.error)}</div>${prev.log?'<details class="autoLog" open><summary>查看失败日志</summary><pre>'+esc(prev.log)+'</pre></details>':''}`:'<p class="quiet">当前没有运行中的本地预览。</p>'}
+  <div class="row">${wi.previews.includes('react')?'<button type="button" class="minor" data-action="startPreview" data-id="react"'+(wi.previewReady&&prev?.status!=='building'?'':' disabled')+'>'+icon('laptop',14)+'构建并启动 React 预览</button>':''}${wi.previews.includes('vue')?'<button type="button" class="minor" data-action="startPreview" data-id="vue"'+(wi.previewReady&&prev?.status!=='building'?'':' disabled')+'>'+icon('laptop',14)+'构建并启动 Vue 预览</button>':''}</div>`,
+  act('close','关闭','关闭','minor'),true)
 }
 function clearProjectFileRefs(){
  for(const [key,items] of references.entries()){
@@ -491,14 +679,18 @@ function review(t){
    :t.status==='done'&&a.written&&!a.undone
    ?act('confirmUndo','撤回整批写回','撤回整批写回','minor danger',t.id)+act('close','关闭窗口','关闭','minor')
    :act('close','关闭窗口','完成','minor')
+  const previewBtns=project.workspaceInfo?.previewReady&&t.status==='approval'
+   ?`<div class="row" style="margin-top:8px">${project.workspaceInfo.previews.includes('react')?act('startPreview','先在副本构建工作区并本地预览 React 改动',icon('laptop',14)+'构建并预览 React 改动','minor','react:'+t.id):''}${project.workspaceInfo.previews.includes('vue')?act('startPreview','先在副本构建工作区并本地预览 Vue 改动',icon('laptop',14)+'构建并预览 Vue 改动','minor','vue:'+t.id):''}</div><p class="quiet">预览会先在候选临时副本执行工作区 build，再启动仅监听 <code>127.0.0.1</code> 的服务，不会改动原工程。</p>`:''
+  const diffHtml=changes.map(c=>`<section class="fileDiffBlock"><div class="fileDiffHead"><span class="opTag ${c.op}">${c.op==='create'?'新增文件':'修改文件'}</span><code>${esc(c.path)}</code></div>${renderDiff(c.before,c.after)}</section>`).join('')
   modal(t.status==='approval'?'审阅并确认整批写回工程':'查看自主开发变更',
    `<div class="engMeta"><div class="filename">${icon('terminal',16)}<strong>${esc(repoName(t.workspace))} · 共 ${changes.length} 个文件（修改 ${modCount} · 新增 ${newCount}）</strong>${badge(t)}</div><div class="engPath">${esc(t.workspace||'')}</div></div>
    <div class="engSummary">
-    <div class="engFact"><span>隔离测试</span><div><strong>${esc(a.lastTest?.summary||'未记录')}</strong>${a.lastTest?.output?`<details class="autoLog"><summary>查看测试输出（node --test）</summary><pre>${esc(a.lastTest.output)}</pre></details>`:''}</div></div>
+    <div class="engFact"><span>验证结果</span><div><strong>${esc(a.lastTest?.summary||'未记录')}</strong>${a.lastTest?.output?`<details class="autoLog"><summary>查看验证输出</summary><pre>${esc(a.lastTest.output)}</pre></details>`:''}</div></div>
     <div class="engFact"><span>自动修订</span><strong>${a.revisions||0} / ${a.maxRevisions??2} 次 · 探索 ${a.explored?.length||0} 个文件</strong></div>
     ${peerReview?`<div class="engFact"><span>复核结果</span><div class="engReview">${avatar(peerReview.agent)}<div><strong>${names[peerReview.agent]} 复核通过</strong><p>${esc(peerReview.answer)}</p></div></div></div>`:''}
    </div>
-   ${changes.map(c=>`<section class="fileDiffBlock"><div class="fileDiffHead"><span class="opTag ${c.op}">${c.op==='create'?'新增文件':'修改文件'}</span><code>${esc(c.path)}</code></div>${renderDiff(c.before,c.after)}</section>`).join('')}
+   ${previewBtns}
+   ${isVibe()?`<details class="techFold"><summary>展开全部 ${changes.length} 个文件的代码差异</summary>${diffHtml}</details>`:diffHtml}
    <p class="quiet">${esc(footerNote)}</p>`,
    buttons,true)
   return
@@ -547,7 +739,8 @@ function roomChange(next,clear=true){
   lead=last?.lead||'codex';peer=last?.peer||'claude'
   if(peer===lead)peer=other(lead)
   const fallback=(last?.mode==='engineering'||last?.mode==='autonomous')&&!project.workspace?'relay':last?.mode
-  mode=project.teamConfigured||onceTeams.has(project.id)?'team':fallback||(state.team?.projectId===project.id?'team':'relay')
+  mode=isVibe()?(fallback==='autonomous'&&project.workspace?'autonomous':'team'):(project.teamConfigured||onceTeams.has(project.id)?'team':fallback||(state.team?.projectId===project.id?'team':'relay'))
+  if(mode==='team')lead=roster().lead
  }
  dismiss();draw(true)
 }
@@ -578,9 +771,15 @@ async function submit(event,drawImage=false,confirmAutoOnce=false){
    if(!project.workspace){toast('请先在左侧「关联工程」绑定本机 Git 根目录。');showWorkspace();return}
    if(library?.id!==project.id){await ensureCatalog()}
    const sel=selectedAutoTests()
-   if(!sel.available.length){toast('未在已关联工程中发现可用测试文件，请先添加测试文件后再启动自主开发。');return}
-   if(!sel.files.length||(!sel.confirmed&&!confirmAutoOnce)){showAutoTests(true);return}
-   autoPayload={testSuite:{runner:'node-test',files:sel.files},confirmTest:true}
+   if(sel.runner==='pnpm-vitest'){
+     if(!sel.wi?.vitestReady){toast(sel.wi?.issues?.[0]||'缺少 Vitest 或 node_modules，请先运行 pnpm install。');return}
+     if(!sel.confirmed&&!confirmAutoOnce){showAutoTests(true);return}
+     autoPayload={testSuite:{runner:'pnpm-vitest',files:[],checks:sel.checks},confirmTest:true}
+   }else{
+     if(!sel.available.length){toast('未在已关联工程中发现可用测试文件，请先添加测试文件后再启动自主开发。');return}
+     if(!sel.files.length||(!sel.confirmed&&!confirmAutoOnce)){showAutoTests(true);return}
+     autoPayload={testSuite:{runner:'node-test',files:sel.files},confirmTest:true}
+   }
  }
  if(!drawImage&&!isDM&&mode==='engineering'){
    if(!project.workspace){toast('请先在左侧「关联工程」绑定本机 Git 根目录。');showWorkspace();return}
@@ -604,7 +803,7 @@ async function submit(event,drawImage=false,confirmAutoOnce=false){
   if(msg.mode==='team')onceTeams.delete(msg.id)
   if(msg.mode==='autonomous'){
     const s=autoTests.get(msg.id)
-    if(s)autoTests.set(msg.id,{files:s.files,confirmed:false})
+    if(s)autoTests.set(msg.id,{...s,confirmed:false})
   }
   if(input.value.trim()===contents&&room===msg.room&&project.id===msg.id){
     selected=task;tab='detail';input.value='';ref=null;drafts.delete(draftKey());references.delete(draftKey())
@@ -660,20 +859,75 @@ document.addEventListener('click',async e=>{
   link.href=URL.createObjectURL(await res.blob());link.download='AgentHub-'+t.id.slice(0,8)+'.png';link.click()
   setTimeout(()=>URL.revokeObjectURL(link.href),10000);break
  }
+ case 'setUserMode':
+  await action({action:'projectSettings',userMode:id})
+  await refresh(true)
+  if(id==='vibe'&&room==='group'&&mode!=='team'&&mode!=='autonomous'){
+   mode='team';lead=roster().lead;tools()
+  }
+  toast(id==='vibe'?'已切换为 Vibe 爱好者模式（已保留当前输入）':'已切换为开发者模式');break
+ case 'vibeMode':
+  mode=id==='autonomous'?'autonomous':'team'
+  if(mode==='team')lead=roster().lead
+  if(mode==='autonomous'){if(peer===lead)peer=other(lead);ensureCatalog()}
+  pop();tools();input.focus();break
+ case 'showPlugins':showPlugins();break
+ case 'showWorkspaceTools':showWorkspaceTools();break
+ case 'runWsCheck':{
+  if(wsCheckBusy)break
+  wsCheckBusy=true;showWorkspaceTools()
+  try{
+   const {result}=await action({action:'workspaceCheck',kind:id,confirm:true})
+   lastWsCheck=result;toast(result.summary)
+  }catch(err){lastWsCheck={ok:false,kind:id,durationMs:0,summary:err.message,output:''};toast(err.message)}
+  finally{wsCheckBusy=false;if(dialog.open)showWorkspaceTools()}
+  break
+ }
+ case 'startPreview':{
+  const [target,taskId]=id.split(':')
+  b.disabled=true
+  toast('正在临时副本构建工作区并启动本地预览，请稍候…')
+  try{
+   const {preview}=await action({action:'startPreview',target,task:taskId||null,confirm:true})
+   await refresh(true)
+   toast(preview?.status==='running'?'本地预览已就绪：'+preview.url:(preview?.error||'未能启动本地预览'))
+   if(dialog.open||preview?.status==='failed')showWorkspaceTools()
+  }finally{b.disabled=false}
+  break
+ }
+ case 'stopPreview':
+  await action({action:'stopPreview'})
+  await refresh(true);toast('已停止本地预览')
+  if(dialog.open)showWorkspaceTools();break
+ case 'pickAutoRunner':{
+  const prev=selectedAutoTests()
+  autoTests.set(project.id,{runner:id,files:prev.files,checks:prev.checks,confirmed:false})
+  tools();showAutoTests(Boolean(dialog.querySelector('[data-action=confirmAutoSend]')));break
+ }
  case 'workspace':showWorkspace();break
  case 'refreshCatalog':library=null;await ensureCatalog();tools();break
  case 'pickAutoTests':await ensureCatalog();showAutoTests(false);break
  case 'saveAutoTests':case 'confirmAutoSend':{
-  const chosen=Array.from(dialog.querySelectorAll('input[name=autoTestFile]:checked'),c=>c.value)
+  const sel=selectedAutoTests(),isPnpm=sel.runner==='pnpm-vitest'
   const errBox=$('#autoTestErr')
+  if(isPnpm){
+   const checks={typecheck:Boolean($('#optTypecheck')?.checked),build:Boolean($('#optBuild')?.checked)}
+   const prev=autoTests.get(project.id)
+   const unchanged=Boolean(prev&&prev.runner==='pnpm-vitest'&&prev.checks?.typecheck===checks.typecheck&&prev.checks?.build===checks.build)
+   autoTests.set(project.id,{runner:'pnpm-vitest',files:sel.files,checks,confirmed:a==='saveAutoTests'&&unchanged?Boolean(prev.confirmed):false})
+   dialog.close();tools()
+   if(a==='confirmAutoSend')await submit(e,false,true)
+   break
+  }
+  const chosen=Array.from(dialog.querySelectorAll('input[name=autoTestFile]:checked'),c=>c.value)
   if(!chosen.length){
    if(errBox){errBox.textContent='请至少勾选 1 个基准测试文件。';errBox.hidden=false}
    break
   }
   // Changing selected tests must clear prior confirmation; one-shot modal confirm does not stay checked after submit.
   const prev=autoTests.get(project.id)
-  const unchanged=Boolean(prev&&prev.files.length===chosen.length&&prev.files.every((f,i)=>f===chosen[i]))
-  autoTests.set(project.id,{files:chosen,confirmed:a==='saveAutoTests'&&unchanged?Boolean(prev.confirmed):false})
+  const unchanged=Boolean(prev&&prev.runner==='node-test'&&prev.files.length===chosen.length&&prev.files.every((f,i)=>f===chosen[i]))
+  autoTests.set(project.id,{runner:'node-test',files:chosen,checks:sel.checks,confirmed:a==='saveAutoTests'&&unchanged?Boolean(prev.confirmed):false})
   dialog.close();tools()
   if(a==='confirmAutoSend')await submit(e,false,true)
   break
@@ -691,7 +945,7 @@ document.addEventListener('click',async e=>{
    const changed=a==='unlinkWorkspace'||dir!==(project.workspace||'')
    if(changed){
     await action({action:'workspace',dir})
-    library=null;autoTests.delete(project.id);clearProjectFileRefs()
+    library=null;lastWsCheck=null;autoTests.delete(project.id);clearProjectFileRefs()
     await refresh(true)
    }
    dialog.close()
@@ -728,7 +982,15 @@ document.addEventListener('click',async e=>{
  case 'lead':pop();insert(id,choosing==='typing'?input.value.slice(0,-1):input.value);break
  case 'mode':mode=id;if(mode==='team')lead=roster().lead;if(mode==='autonomous')ensureCatalog();pop();tools();input.focus();break
  case 'example':
-  mode=id;insert(lead,project.file==='index.js'?'同一天的时间都按 HH:MM:SS 补零。请复核 canJoin，截止时刻也要允许报名。仅修改必要的比较符。':project.sample?hello:(mode==='relay'?'请梳理文档的三个关键问题，交给队友复核后给出建议。':'请独立检查文档，汇总两种观点。'));break
+  mode=id
+  if(mode==='team')lead=roster().lead
+  if(mode==='autonomous')ensureCatalog()
+  if(input.value.trim()){
+   tools();input.focus()
+  }else{
+   insert(lead,id==='autonomous'?'请检查关联工程里的主要功能，说明受影响板块并完成修改与验证。':id==='team'?'请先梳理本次产品目标、涉及的页面板块和用户体验重点，再给下一步建议。':project.file==='index.js'?'同一天的时间都按 HH:MM:SS 补零。请复核 canJoin，截止时刻也要允许报名。仅修改必要的比较符。':project.sample?hello:(mode==='relay'?'请梳理文档的三个关键问题，交给队友复核后给出建议。':'请独立检查文档，汇总两种观点。'))
+  }
+  break
  case 'cancelRef':ref=null;tools();break
  case 'skillMenu':case 'fileMenu':input.focus();searchRefs(a==='skillMenu'?'-':'@');break
  case 'chooseRef':await chooseReference(Number(id));break
@@ -747,7 +1009,7 @@ document.addEventListener('click',async e=>{
  case 'create':case 'project':{
   const p=a==='project'?id:(await action({action:'create',name:$('#projectName').value,sample:$('#sample').checked,code:$('#code').checked})).id
   drafts.set(draftKey(),input.value);dialog.close()
-  if(p!==project.id){library=null;switching=true;await refresh(true,p);switching=false;if(project.id===p)roomChange('group',false)}
+  if(p!==project.id){library=null;lastWsCheck=null;switching=true;await refresh(true,p);switching=false;if(project.id===p)roomChange('group',false)}
   break
  }
  case 'inbox':case 'all':{
@@ -758,6 +1020,12 @@ document.addEventListener('click',async e=>{
  case 'team':showTeam();break
  case 'info':
   modal('成员与连接',members.map(x=>`<div class="person">${avatar(x)}<span>${names[x]}<small>${source[x]}</small></span><span class="spacer"></span>${connection(x)}</div>`).join('')+'<p class="quiet">连接按本次启动后的实际回复显示。Cursor 使用本机 cursor-agent（Grok Build），不代表独立的 Grok Bot。若提示未登录，在终端运行 <code>cursor-agent login --device-code</code> 或 <code>agy login</code> 后重新发送。</p><p class="quiet">私聊独立保存。群内发送会向选中的服务提供任务和当前文件。点执行记录查看用量；实际扣费以各服务账单为准。</p>');break
+ case 'toggleAnswer':
+  answerOpen.set(id,answerOpen.get(id)!==true)
+  draw();break
+ case 'toggleError':
+  errorOpen.set(id,errorOpen.get(id)!==true)
+  draw();break
  case 'trace':{
   const open=b.getAttribute('aria-expanded')!=='true'
   traceOpen.set(id,open)
@@ -786,15 +1054,15 @@ document.addEventListener('click',async e=>{
   tools();input.focus();break
  case 'retry':case 'handoff':case 'revise':
   go(t)
-  ref=a==='retry'?(t.parent?{id:t.parent,label:'接续',text:taskBy(t.parent)?.text||''}:null):{id:t.id,label:a==='revise'?'返工':'交接',text:t.text}
+  ref=a==='retry'?(t.parent?{id:t.parent,label:'接续',text:taskBy(t.parent)?.text||''}:null):{id:t.id,label:a==='revise'?(t.mode==='autonomous'&&t.autonomous?.changes?.length?'基于上一版改动返工（'+t.autonomous.changes.length+' 个文件）':'返工'):'交接',text:t.text}
   if((a==='retry'||a==='revise')&&t.refs?.length)references.set(draftKey(),[...t.refs])
-  if((a==='retry'||a==='revise')&&t.mode==='autonomous'&&t.autonomous?.testSuite?.files?.length){
-   autoTests.set(project.id,{files:[...t.autonomous.testSuite.files],confirmed:false})
+  if((a==='retry'||a==='revise')&&t.mode==='autonomous'&&t.autonomous?.testSuite){
+   autoTests.set(project.id,{runner:t.autonomous.testSuite.runner||'node-test',files:[...(t.autonomous.testSuite.files||[])],checks:{...(t.autonomous.testSuite.checks||{typecheck:false,build:false})},confirmed:false})
   }
   if(t.teamConfig&&a!=='handoff')onceTeams.set(project.id,t.teamConfig)
   mode=a==='handoff'?'chat':t.mode
   peer=t.peer||other(t.lead)
-  insert(a==='handoff'?peer:t.lead,a==='retry'?t.text:a==='revise'?'请根据上一版修订：':'请接手上一个任务，')
+  insert(a==='handoff'?peer:t.lead,a==='retry'?t.text:a==='revise'?(input.value.trim()||'请根据上一版修订：'):'请接手上一个任务，')
   if(a==='retry')toast('已恢复原任务，确认后发送')
   break
  case 'stop':await action({action:'stop',task:id});await refresh(true);break
@@ -881,11 +1149,19 @@ document.addEventListener('click',async e=>{
  }
  }catch(err){if(dialog.open)dialog.close();toast(err.message);await refresh(true)}
 })
-document.addEventListener('change',e=>{
+document.addEventListener('change',async e=>{
  if(e.target.id==='confirmAutoBox'&&project){
   const sel=selectedAutoTests()
-  autoTests.set(project.id,{files:sel.files,confirmed:e.target.checked})
+  autoTests.set(project.id,{runner:sel.runner,files:sel.files,checks:sel.checks,confirmed:e.target.checked})
   tools()
+ }else if(e.target.id==='autoPluginsToggle'&&project){
+  const next=Boolean(e.target.checked)
+  try{
+   await action({action:'projectSettings',autoPlugins:next})
+   await refresh(true)
+   if(dialog.open)showPlugins()
+   toast(next?'已启用当前项目的自动插件':'已关闭当前项目的自动插件')
+  }catch(err){toast(err.message);await refresh(true);if(dialog.open)showPlugins()}
  }
 })
 document.addEventListener('keydown',e=>{

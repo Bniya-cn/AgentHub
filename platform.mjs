@@ -11,7 +11,8 @@ export function resolveWindows(name,env=process.env,home=homedir(),exists=isFile
   const paths=[
     win32.join(home,'.local','bin'),win32.join(home,'.grok','bin'),
     ...(env.Path||env.PATH||'').split(';').map(dir=>dir.trim().replace(/^"|"$/g,'')),
-    env.APPDATA&&win32.join(env.APPDATA,'npm')
+    env.APPDATA&&win32.join(env.APPDATA,'npm'),
+    env.LOCALAPPDATA&&win32.join(env.LOCALAPPDATA,'pnpm')
   ]
   for(const dir of new Set(paths)){
     if(!dir||!/^[a-z]:[\\/]/i.test(dir))continue
@@ -25,8 +26,16 @@ export function resolveWindows(name,env=process.env,home=homedir(),exists=isFile
 export function executable(agent){
   const name=({cursor:'cursor-agent',antigravity:'agy'})[agent]||agent
   if(windows)return resolveWindows(name)
-  return [join(homedir(),'.local','bin'),...(process.env.PATH||'').split(':')]
-    .filter(dir=>dir.startsWith('/')).map(dir=>join(dir,name)).find(isFile)
+  const extra=[
+    join(homedir(),'.local','bin'),
+    ...(process.env.PATH||'').split(':'),
+    join(process.execPath,'..'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    join(homedir(),'Library','pnpm'),
+    join(homedir(),'.local','share','pnpm')
+  ]
+  return [...new Set(extra)].filter(dir=>dir&&dir.startsWith('/')).map(dir=>join(dir,name)).find(isFile)
 }
 
 export function windowsCommand(file,args){

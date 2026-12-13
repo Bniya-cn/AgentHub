@@ -10,7 +10,7 @@ swiftc -parse-as-library -target arm64-apple-macos14.0 -O AgentHub.swift -o "$bu
 swift icon.swift "$stage/AgentHub.iconset"
 iconutil -c icns "$stage/AgentHub.iconset" -o "$bundle/Contents/Resources/AgentHub.icns"
 cp Info.plist "$bundle/Contents/"
-cp agents.mjs platform.mjs refs.mjs autonomous.mjs hub.mjs server.mjs "$engine/"
+cp agents.mjs platform.mjs refs.mjs autonomous.mjs workspace.mjs plugins.mjs hub.mjs server.mjs "$engine/"
 cp -R public "$engine/"
 codesign --force --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"

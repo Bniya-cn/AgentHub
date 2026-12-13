@@ -2,7 +2,8 @@ import {createServer} from 'node:http'
 import {readFileSync,statSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
-import {catalog,readRef} from './refs.mjs'
+import {catalog,readRef,folder} from './refs.mjs'
+import {inspectWorkspace} from './workspace.mjs'
 import {Hub} from './hub.mjs'
 import {availability,connections,readQuota} from './agents.mjs'
 import {randomUUID} from 'node:crypto'
@@ -18,7 +19,7 @@ const webhook=process.env.AGENTHUB_GROK_URL
 const key=process.env.AGENTHUB_GROK_KEY
 const grokReady=Boolean(key&&webhook&&URL.canParse(webhook)&&new URL(webhook).protocol==='https:')
 let hub
-const assets=new Map([['/',['index.html','text/html']],['/app.js',['app.js','text/javascript']],['/style.css',['style.css','text/css']]])
+const assets=new Map([['/',['index.html','text/html']],['/app.js',['app.js','text/javascript']],['/diff.js',['diff.js','text/javascript']],['/style.css',['style.css','text/css']]])
 const app=createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store')
   res.setHeader('Content-Security-Policy',"default-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'")
@@ -43,7 +44,10 @@ const app=createServer(async(req,res)=>{
     if(req.headers['x-agenthub']!=='local'){res.writeHead(403);res.end();return}
     if(req.method==='GET'&&['/api/catalog','/api/reference'].includes(url.pathname)){
       const p=hub.project(url.searchParams.get('id'))
-      if(url.pathname==='/api/catalog')return json(catalog(p,{root}))
+      if(url.pathname==='/api/catalog'){
+        const dir=folder(root,p.id)
+        return json({...catalog(p,{root}),workspaceInfo:dir?inspectWorkspace(dir):null})
+      }
       return json(readRef(p,url.searchParams.get('kind'),url.searchParams.get('name'),{root}))
     }
     if(url.pathname==='/api/state'&&req.method==='GET'){
@@ -71,6 +75,10 @@ const app=createServer(async(req,res)=>{
     if(action==='create')return json({id:hub.create(body.name,body.sample===true,body.code===true)})
     if(action==='send')return json({task:hub.submit(id,body)})
     if(action==='workspace')hub.link(id,body.dir)
+    else if(action==='projectSettings')hub.updateSettings(id,{userMode:body.userMode,autoPlugins:body.autoPlugins})
+    else if(action==='workspaceCheck')return json({result:await hub.workspaceCheck(id,{kind:body.kind,confirm:body.confirm===true})})
+    else if(action==='startPreview')return json({preview:await hub.startPreview(id,{target:body.target,task:body.task||null,confirm:body.confirm===true})})
+    else if(action==='stopPreview')return json({preview:hub.stopPreview(id)})
     else if(action==='undoEngineering'||action==='undoAutonomous')hub.undo(id,task)
     else if(action==='teamSettings')hub.configure(id,body.teamConfig)
     else if(action==='stop')hub.stop(id,task)
@@ -92,7 +100,7 @@ const app=createServer(async(req,res)=>{
   }catch(e){res.statusCode=400;json({error:e.code?'无法读取或保存，请检查本机目录和可用空间。':e.message})}
 })
 app.on('error',e=>{console.error(e.code);process.exit(1)})
-app.listen(port,'127.0.0.1',()=>{hub=new Hub(root);readQuota(()=>hub.revision++);console.log(origin)})
+app.listen(port,'127.0.0.1',()=>{hub=new Hub(root,undefined,{grokReady});readQuota(()=>hub.revision++);console.log(origin)})
 function stop(){
   app.close()
   hub?.close()

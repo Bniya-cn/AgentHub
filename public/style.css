@@ -452,11 +452,49 @@ dialog.wide{width:min(740px,95vw)}
 .undoList{list-style:none;padding:0;margin:10px 0;display:grid;gap:6px;max-height:30dvh;overflow:auto}
 .undoList li{display:flex;align-items:center;gap:8px;font-size:12px;padding:6px 8px;border-radius:7px;background:#f7f9f8;border:1px solid var(--line)}
 .undoList code{overflow-wrap:anywhere}
+.modeSwitch{display:inline-flex;align-items:center;background:#eff3f0;border:1px solid #dce4de;border-radius:9px;padding:2px;gap:2px;flex:none}
+.modeSwitch button{padding:4px 9px;font-size:12px;border-radius:7px;color:#52645b;font-weight:530}
+.modeSwitch button.picked{background:white;color:var(--green);box-shadow:0 1px 2px #0f291c18}
+.vibeEntries{display:inline-flex;align-items:center;background:#eff4f1;border:1px solid #d5e2da;border-radius:9px;padding:2px;gap:2px}
+.vibeEntries button{padding:5px 10px;font-size:12px;border-radius:7px;color:#4a5e54;font-weight:540}
+.vibeEntries button.picked{background:white;color:var(--green);box-shadow:0 1px 2px #0f291c18}
+.vibePreviewRow{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+.answerFoldRow{margin-top:4px}
+.answerFoldRow .textbtn{color:var(--green);font-weight:540;padding:2px 6px}
+.vibeProblem{display:grid;gap:6px}
+.vibeProblemHead{display:flex;align-items:flex-start;gap:7px;line-height:1.55}
+.vibeProblemHead .tag{flex:none;margin-top:1px}
+.vibeProblemToggle .textbtn{color:#9a3428;font-weight:560;padding:2px 4px}
+.vibeProblemFull{margin-top:2px;padding-top:8px;border-top:1px solid #f0c9c0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:42dvh;overflow:auto;font-size:12px;line-height:1.55;color:#6e2920}
+.previewBanner.building{background:#fff7e8;border-color:#efd8ac;color:#825314}
+.vibeCard{display:grid;gap:7px;margin:0 0 10px;padding:11px 13px;border-radius:11px;background:#f5faf7;border:1px solid #d5e8dd;font-size:12px;line-height:1.6}
+.vibeCard>div{display:grid;grid-template-columns:72px minmax(0,1fr);gap:8px;align-items:start}
+.vibeCard b{color:#496156;font-weight:560}
+.vibeCard span{color:#1d3b2f;overflow-wrap:anywhere}
+.okText{color:#0f724d!important;font-weight:560}
+.errText{color:#a8392b!important;font-weight:560}
+.techFold{margin:6px 0 8px;border:1px solid var(--line);border-radius:9px;padding:6px 10px;background:#fafcfb;font-size:12px}
+.techFold>summary{cursor:pointer;color:#4f645a;font-weight:530;user-select:none}
+.pluginStrip{display:flex;align-items:center;gap:6px;font-size:11px;color:#4e655a;margin:0 0 8px;padding:5px 9px;border-radius:7px;background:#f4f8f6}
+.pluginStrip svg{color:var(--green);flex:none}
+.pluginChips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 12px}
+.toolStatusList{display:grid;gap:8px;margin-top:8px}
+.toolStatusRow{display:flex;align-items:flex-start;gap:9px;padding:8px 10px;border-radius:8px;background:#f7faf8;border:1px solid var(--line);font-size:12px}
+.toolStatusRow strong{display:block;color:#1d3c30;margin-bottom:2px}
+.toolStatusRow small{display:block;line-height:1.45}
+.runnerTabs{display:flex;gap:6px;margin:0 0 12px;flex-wrap:wrap}
+.runnerTabs button{padding:7px 11px;border-radius:8px;font-size:12px;border:1px solid #d7e2db;color:#485b52;background:#f7faf8}
+.runnerTabs button.picked{background:#e7f6ee;border-color:#5cb18e;color:#0e5f43;font-weight:580}
+.previewBanner{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border-radius:9px;background:#e8f6ef;border:1px solid #bce3cf;color:#114e3a;font-size:12px;margin-bottom:8px}
+.previewBanner span{flex:1;min-width:0;overflow-wrap:anywhere}
+.previewBanner code{background:white;padding:1px 6px;border-radius:5px}
 @media(max-width:700px){
  .engCheck,.autoTest,article .filecard,.jobactions{margin-left:0;width:100%}
- .engFact{grid-template-columns:1fr;gap:3px}
+ .engFact,.vibeCard>div{grid-template-columns:1fr;gap:3px}
  .dline{grid-template-columns:30px 30px 14px minmax(0,1fr)}
  .routeFile{max-width:130px;font-size:11px}
+ .modeSwitch button{padding:4px 7px;font-size:11px}
+ .vibeEntries button{padding:5px 8px;font-size:11px}
 }
 @media(max-width:570px){
  .engBar{padding:6px 8px;font-size:11px}

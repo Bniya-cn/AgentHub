@@ -93,13 +93,18 @@ export function runAgent({agent,prompt,session,signal,cwd,structured,team=false,
     delete env.AGENTHUB_GROK_URL
     const exe=executable(agent)
     const spec=windows?windowsCommand(exe,args):{file:exe,args}
-    const child=spawn(spec.file,spec.args,{cwd,env,detached:!windows,windowsHide:true,windowsVerbatimArguments:spec.windowsVerbatimArguments,stdio:['pipe','pipe','pipe']})
+    let child
+    try{
+      child=spawn(spec.file,spec.args,{cwd,env,detached:!windows,windowsHide:true,windowsVerbatimArguments:spec.windowsVerbatimArguments,stdio:['pipe','pipe','pipe']})
+    }catch(err){
+      return reject(Error('无法启动本机 '+agent+' 命令：'+(err.code?err.code+' ':'')+err.message))
+    }
     let result='',error='',ended=false,id,usage,model,cost,timeout=false
     const stop=()=>stopProcess(child)
     const timer=setTimeout(()=>{timeout=true;stop()},image?600000:team?480000:180000)
     signal.addEventListener('abort',stop,{once:true})
     child.on('spawn',()=>progress({kind:'launched'}))
-    child.on('error',reject)
+    child.on('error',err=>{clearTimeout(timer);signal.removeEventListener('abort',stop);reject(Error('运行 '+agent+' 失败：'+(err.code?err.code+' ':'')+err.message))})
     child.stdin.on('error',()=>{})
     child.stderr.on('data',b=>{error=(error+b).slice(-900)})
     const lines=createInterface({input:child.stdout})
