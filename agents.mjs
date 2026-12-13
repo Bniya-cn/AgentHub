@@ -172,6 +172,10 @@ export function runAgent({agent,prompt,session,signal,cwd,structured,team=false,
         if(!Array.isArray(parsed.assignments))return reject(Error('主持人未给出可识别的分工列表，请调整要求后重试。'))
         return resolve({...info,answer:parsed.answer.trim(),assignments:parsed.assignments})
       }
+      if(structured==='json'&&typeof parsed?.answer==='string'&&parsed.answer.trim()){
+        if(typeof parsed.basis==='string'&&parsed.basis.trim())progress({kind:'basis',text:parsed.basis.trim()})
+        return resolve({...info,answer:parsed.answer.trim(),data:parsed})
+      }
       if(typeof parsed?.answer!=='string'||!parsed.answer.trim()) return reject(Error('未返回有效交接内容。可重新派发该任务。'))
       if(typeof parsed.basis==='string'&&parsed.basis.trim())progress({kind:'basis',text:parsed.basis.trim()})
       resolve({...info,answer:parsed.answer.trim(),handoff:typeof parsed.handoff==='string'?parsed.handoff.trim():'',content:typeof parsed.content==='string'?parsed.content:undefined})

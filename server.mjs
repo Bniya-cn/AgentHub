@@ -71,7 +71,7 @@ const app=createServer(async(req,res)=>{
     if(action==='create')return json({id:hub.create(body.name,body.sample===true,body.code===true)})
     if(action==='send')return json({task:hub.submit(id,body)})
     if(action==='workspace')hub.link(id,body.dir)
-    else if(action==='undoEngineering')hub.undo(id,task)
+    else if(action==='undoEngineering'||action==='undoAutonomous')hub.undo(id,task)
     else if(action==='teamSettings')hub.configure(id,body.teamConfig)
     else if(action==='stop')hub.stop(id,task)
     else if(action==='decide')hub.decide(id,task,body.decision)

@@ -44,7 +44,7 @@ def build(tmp):
     runtime.mkdir(parents=True)
     engine = app / 'engine'
     engine.mkdir()
-    for name in ('agents','platform','hub','server','refs'):
+    for name in ('agents','platform','hub','server','refs','autonomous'):
         shutil.copyfile(ROOT / (name+'.mjs'), engine / (name+'.mjs'))
     (engine / 'public').mkdir()
     for name in ('index.html','app.js','style.css'):

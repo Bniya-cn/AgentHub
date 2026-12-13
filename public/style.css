@@ -426,8 +426,34 @@ dialog.wide{width:min(740px,95vw)}
 .diffFold summary:hover{background:#e9f1ec;color:#155c43}
 .dangerBtn{background:#b44134;color:white}
 .dangerBtn:hover{background:#963126}
+.autoCheck{display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:530;color:#174c39;white-space:nowrap}
+.autoCheck input{accent-color:var(--green)}
+.autoTest{margin:12px 0 0 44px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:#f6f9f7;font-size:12px}
+.autoTest.ok{background:#edf8f2;border-color:#c9e6d6;color:#145d42}
+.autoTest.fail{background:#fff4f1;border-color:#f2d2ca;color:#933527}
+.autoTestHead{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.autoTestHead strong{font-weight:580;flex:1;min-width:0;overflow-wrap:anywhere}
+.autoTestHead span{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.autoLog{margin-top:8px}
+.autoLog summary{cursor:pointer;font-size:11px;color:#51655b;user-select:none}
+.autoLog pre{margin:6px 0 0;max-height:200px;font-size:11px;background:white}
+.autoTestList{max-height:36dvh;overflow:auto;padding:4px 2px}
+.autoTestList .checkbox{margin-top:9px}
+.autoTestList code{font-size:12px}
+.autoFileRow{display:flex;align-items:center;gap:7px;margin:7px 0;min-width:0}
+.autoFileRow code{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.opTag{display:inline-flex;align-items:center;flex:none;padding:2px 6px;border-radius:5px;font-size:11px;font-weight:560}
+.opTag.create{background:#e3f5ec;color:#0f6c4a}
+.opTag.modify{background:#eef1f8;color:#34569e}
+.fileDiffBlock{margin:14px 0}
+.fileDiffHead{display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap}
+.fileDiffHead code{font-size:12px;font-weight:600;color:#1b3e31}
+.fileDiffBlock .diffHead{margin-top:4px}
+.undoList{list-style:none;padding:0;margin:10px 0;display:grid;gap:6px;max-height:30dvh;overflow:auto}
+.undoList li{display:flex;align-items:center;gap:8px;font-size:12px;padding:6px 8px;border-radius:7px;background:#f7f9f8;border:1px solid var(--line)}
+.undoList code{overflow-wrap:anywhere}
 @media(max-width:700px){
- .engCheck,article .filecard,.jobactions{margin-left:0;width:100%}
+ .engCheck,.autoTest,article .filecard,.jobactions{margin-left:0;width:100%}
  .engFact{grid-template-columns:1fr;gap:3px}
  .dline{grid-template-columns:30px 30px 14px minmax(0,1fr)}
  .routeFile{max-width:130px;font-size:11px}

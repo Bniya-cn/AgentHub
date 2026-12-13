@@ -4,15 +4,16 @@ import {readFileSync,statSync,lstatSync,realpathSync,readdirSync} from 'node:fs'
 import {writeFileSync,renameSync,rmSync,chmodSync} from 'node:fs'
 import {randomUUID,createHash} from 'node:crypto'
 const skillsHome=join(homedir(),'.codex','skills')
-const allowed=/\.(?:[cm]?[jt]sx?|vue|svelte|html?|css|less|s[ac]ss|mdx?|txt|py|json[c5]?|ya?ml|toml|csv|rs|go|java|kt|swift|dart|rb|sh|sql|xml|php|c|cpp|h|lua|graphql)$/i
-const blocked=/^(?:\.|node_modules$|dist$|build$|coverage$|vendor$|target$|out$|__pycache__$)|(?:^|[._-])(?:credentials?|secrets?|tokens?|api[-_]?keys?|private[-_]?key)(?:[._-]|$)/i
+export const allowed=/\.(?:[cm]?[jt]sx?|vue|svelte|html?|css|less|s[ac]ss|mdx?|txt|py|json[c5]?|ya?ml|toml|csv|rs|go|java|kt|swift|dart|rb|sh|sql|xml|php|c|cpp|h|lua|graphql)$/i
+export const blocked=/^(?:\.|node_modules$|dist$|build$|coverage$|vendor$|target$|out$|__pycache__$)|(?:^|[._-])(?:credentials?|secrets?|tokens?|api[-_]?keys?|private[-_]?key)(?:[._-]|$)/i
+export const isTestFile=path=>/(?:^|\/)(?:test|tests|__tests__)\/.*\.[cm]?js$|\.(?:test|spec)\.[cm]?js$/i.test(path)
 export const relativeFile=path=>path.replaceAll('\\','/')
-function safePath(path){
+export function safePath(path){
  return typeof path==='string' && path.length<=500 && !path.includes(':') && !/[\x00-\x1f\\]/.test(path)
    && path.split('/').every(x=>x&&!blocked.test(x)) && allowed.test(path)
 }
-const protectedDoc=/(^|\/)(AGENTS|CLAUDE|GEMINI|PROJECT-HANDOFF)\.md$/i
-function isGitMarker(dir){
+export const protectedDoc=/(^|\/)(AGENTS|CLAUDE|GEMINI|PROJECT-HANDOFF)\.md$/i
+export function isGitMarker(dir){
  const git=lstatSync(join(dir,'.git'),{throwIfNoEntry:false})
  return Boolean(git&&(git.isDirectory()||git.isFile()))
 }
@@ -49,7 +50,8 @@ export function catalog(project,{root,skills=skillsHome}){
  }
  if(dir)walk(dir,0)
  const installed=statSync(skills,{throwIfNoEntry:false})?readdirSync(skills,{withFileTypes:true}).filter(d=>d.isDirectory()&&validSkill(d.name)&&lstatSync(join(skills,d.name,'SKILL.md'),{throwIfNoEntry:false})?.isFile()).map(d=>d.name):[]
- return {skills:installed.sort(),files:files.sort(),limited:scanned>12000}
+ const sorted=files.sort()
+ return {skills:installed.sort(),files:sorted,tests:sorted.filter(isTestFile),limited:scanned>12000}
 }
 function checked(kind,name,body){
  if(typeof body!=='string'||!body.trim()||body.includes('\0')||Buffer.byteLength(body)>65536)throw Error('仅支持非空 UTF-8 文本，每项最多 64 KiB。')
@@ -86,7 +88,7 @@ export function freezeRefs(p,refs,root){
  })
 }
 
-function replaceFile(path,body,mode=0o600){
+export function replaceFile(path,body,mode=0o600){
  const temp=path+'.agenthub-'+randomUUID()
  try{
    writeFileSync(temp,body,{flag:'wx',mode:0o600})
