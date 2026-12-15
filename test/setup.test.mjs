@@ -32,7 +32,7 @@ test('手动路径校验、重新启动、断开与重新检测',async t=>{
  assert.equal(new Setup(root).snapshot('p').first,false)
 })
 test('API 认证、模型绑定、项目隔离、撤销和真实工作群入口',async t=>{
- const root=data(t),received=[]
+ const root=mkdtempSync(join(tmpdir(),'agenthub-api-')),received=[]
  const backend=createServer(async(req,res)=>{
    if(req.headers.authorization!=='Bearer local-test-only'){res.writeHead(401);res.end('local-test-only');return}
    if(req.url==='/v1/models'){res.end(JSON.stringify({data:[{id:'unit-llm'},{id:'second'}]}));return}
@@ -43,7 +43,12 @@ test('API 认证、模型绑定、项目隔离、撤销和真实工作群入口'
  })
  await new Promise(done=>backend.listen(0,'127.0.0.1',done))
  const app=createApp({root,port:0,setup:new Setup(root,{find:()=>undefined})})
- t.after(()=>{app.close();backend.close()})
+ t.after(()=>{
+  app.close()
+  backend.closeAllConnections()
+  backend.close()
+  rmSync(root,{recursive:true,force:true,maxRetries:4})
+ })
  await app.listen()
  const id=app.hub.list()[0].id,other=app.hub.create('空项目')
  const post=async body=>{

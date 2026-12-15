@@ -5,6 +5,7 @@ on:
     branches: [main, setup-validation]
     paths:
       - 'setup.mjs'
+      - 'test/setup.test.mjs'
       - 'installer.mjs'
       - 'scripts/verify-install.mjs'
       - '.github/workflows/desktop-smoke.yml'
@@ -23,7 +24,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '26'
-      - run: node --test test/setup.test.mjs test/connections.test.mjs test/windows.test.mjs
+      - run: node --test --test-reporter=spec --test-timeout=60000 test/setup.test.mjs test/connections.test.mjs test/windows.test.mjs
+        timeout-minutes: 2
       - if: runner.os == 'macOS'
         run: bash build.sh "$RUNNER_TEMP/AgentHub.app"
       - if: runner.os == 'macOS'

@@ -756,7 +756,7 @@ export function createApp(options={}){
           setup.routes.set(trial,Object.fromEntries(selected.filter(a=>routes[a]).map(a=>[a,{...routes[a]}])))
           hub.setModels(trial,'project',Object.fromEntries(selected.filter(a=>!routes[a]&&choices[a]).map(a=>[a,choices[a]])))
           hub.updateSettings(trial,{userMode:'vibe',autoPlugins:false})
-          const task=hub.submit(trial,{key,mode:selected.length===2?'parallel':'chat',room:'group',text,lead:selected[0],peer:selected[1]})
+          const task=hub.submit(trial,{key,mode:selected.length===2?'parallel':'chat',room:'group',text,lead:selected[0],peer:selected[1]},true)
           await setup.command(id,{op:'finish'})
           return json({id:trial,task})
         }

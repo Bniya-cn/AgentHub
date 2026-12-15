@@ -430,7 +430,7 @@ export class Hub{
     requireThat(isAutoTrack(task),'验收截图不存在')
     return readEvidencePng(this.root,p.id,task.id,fileName)
   }
-  submit(id,{mode,text:message,room,lead,peer,key,parent=null,refs=[],teamConfig,confirmImage=false,testSuite,confirmTest=false,parallelDev=null,pageCheck=null,visual=null,pluginSelection=null}){
+  submit(id,{mode,text:message,room,lead,peer,key,parent=null,refs=[],teamConfig,confirmImage=false,testSuite,confirmTest=false,parallelDev=null,pageCheck=null,visual=null,pluginSelection=null},starter=false){
     const p=this.project(id)
     requireThat(text(key,100)&&text(message),'消息需包含 1 至 8000 个字符')
     const previous=p.tasks.find(t=>t.key===key)
@@ -593,6 +593,7 @@ export class Hub{
     const userMode=p.userMode||'developer'
     const pluginRes=resolveAutoPlugins({project:p,text:message.trim(),mode,userMode,manualRefs:attachments,pluginSelection,root:this.root,skills:this.skills,grokReady:this.grokReady})
     const t={id:uuid(),key,room,lead,peer,mode,parent,refs:attachments,text:message.trim(),at:now(),status:'queued',runs:[],teamEvents:[],answers:[],question:null,userMode,plugins:pluginRes.summary}
+    if(starter)t.starter=true
     t.models=this.effectiveModels(id)
     if(this.setup)t.apiBindings=this.setup.bindings(id)
     if(pluginRes.injectedRefs.length)t.autoPluginRefs=pluginRes.injectedRefs
@@ -930,7 +931,7 @@ export class Hub{
       const executionOnly=agent==='claude'&&group?'\n你是执行成员。只交付本次分工的成果、实现或测试，不参与队友评议、建议、分工或审批。':''
       const notes=t.steering?.filter(n=>n.agent===agent||agent===t.lead||role==='交叉复核'||role==='汇总'||role==='提交草稿'||role.startsWith('接手'))||[]
       const direction=notes.length?'\n用户中途补充（仅调整对应分工，同一要求以最新消息为准）：\n'+notes.map(n=>roles[n.agent]+' · '+n.role+'：'+n.text).join('\n'):''
-      const prompt=common+instruction+direction+executionOnly+(explain?'\n'+explain:'')+(questionGuide?'\n'+questionGuide:'')
+      const prompt=t.starter?'请直接用中文交付成品。不要写说明、过程、标准或分析。\n'+instruction+'\n用户要求：'+t.text:common+instruction+direction+executionOnly+(explain?'\n'+explain:'')+(questionGuide?'\n'+questionGuide:'')
       const choice=t.models?.[agent]
       const r={id:uuid(),agent,role,status:'running',start:now(),promptHash:hash(prompt),activity:[]}
       if(choice)r.requestedModel=[choice.model,choice.effort].filter(Boolean).join(' · ')
@@ -2063,6 +2064,11 @@ export class Hub{
     if(t.mode==='chat'){
       const session=group||changedModel||earlier.at(-1)?.apiBindings?.[t.lead]?null:earlier.at(-1)?.runs.at(-1)?.session
       await step(t.lead,group?'群内答复':'私聊','直接作答，不用转交。',session)
+      return
+    }
+    if(t.mode==='parallel'&&t.starter){
+      const drafts=await Promise.all([step(t.lead,'方案一','用亲切自然的口吻写一个版本。'),step(peer,'方案二','从另一个角度写一个生动精炼的版本。')])
+      await step(t.lead,'合稿','参考以下两份草稿，按用户要求写出最终版本。只返回最终成品。\n'+drafts.map(d=>d.answer).join('\n'))
       return
     }
     if(t.mode==='parallel'){

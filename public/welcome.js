@@ -68,7 +68,7 @@ export function openWelcome({project,initial,available,action,esc,avatar,labels,
     nav(back()+btn('choose','保存并继续',true))
   }else if(step===3){
    const multi=selected.length>1
-   content=heading(multi?'试试第一次协作':'给成员发一条消息',multi?'两位成员分别提出意见，再由第一位汇总。共三次模型调用。':'将由选中的成员直接回答一次。')+
+   content=heading(multi?'试试第一次协作':'给成员发一条消息',multi?'两位成员各写一版，第一位参考两份草稿合稿。共三次模型调用。':'将由选中的成员直接回答一次。')+
     '<div class="starterPeople">'+selected.map(a=>'<span>'+avatar(a)+esc(localName(a))+'</span>').join('')+'</div>'+
     '<label>试用任务<textarea id="firstMessage" rows="3" maxlength="1000">为周末读书会写一句不超过 20 字的邀请语，包含「星河书屋」。</textarea></label>'+
     '<p>将新建独立体验项目，不引用现有项目的文件或聊天。调用可能消耗额度。</p>'+

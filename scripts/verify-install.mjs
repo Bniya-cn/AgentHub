@@ -16,6 +16,9 @@ try{
  console.log('Verified package integrity, installed CLI and executed version check.')
  const reloaded=new Setup(dir,{find:()=>undefined})
  assert.equal(reloaded.available('trial').codex,true)
+ const catalog=await reloaded.command('trial',{op:'models',agent:'codex',confirm:true})
+ assert.ok(catalog.models.length>0)
+ console.log('CLI model/list returned',catalog.models.length,'model IDs.')
  reloaded.close()
  await setup.command('trial',{op:'login',agent:'codex',confirm:true})
  for(let attempt=0;attempt<90;attempt++){

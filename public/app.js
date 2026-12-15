@@ -1388,7 +1388,7 @@ function timeline(t,i){
  const resumedWaiting=t.status==='running'&&!hasActiveRun&&Array.isArray(t.answers)&&t.answers.length>0
  const sig=taskRenderSig(t,vibe)
  return `<article id="job-${t.id}" data-sig="${esc(sig)}">
- <div class="jobline">${act('select','查看此任务',icon((modes[t.mode]||external)[2],14)+' '+(modes[t.mode]||external)[0]+(auto?' · '+esc(repoName(t.workspace)):target?' · '+esc(target.name):t.version?' · v'+t.version:'')+(t.parent?' · 接续':'')+' '+icon('right',13),'jobtitle',t.id)}${badge(t)}<time>${when(t.at)}</time></div>
+ <div class="jobline">${act('select','查看此任务',icon((modes[t.mode]||external)[2],14)+' '+(t.starter?'首次协作':(modes[t.mode]||external)[0])+(auto?' · '+esc(repoName(t.workspace)):target?' · '+esc(target.name):t.version?' · v'+t.version:'')+(t.parent?' · 接续':'')+' '+icon('right',13),'jobtitle',t.id)}${badge(t)}<time>${when(t.at)}</time></div>
  ${t.refs?.length?'<div class="sentRefs">'+t.refs.map((v,i)=>act('refHistory','查看引用 '+v.name,(v.kind==='skill'?'/ ':'@ ')+esc(v.label||v.name),'chipName',t.id+':'+i)).join('')+'</div>':''}
  ${autoSkills.length?`<div class="pluginStrip">${icon('layers',12)}<span>本轮生效指南：${autoSkills.map(s=>esc(s.label||s.name)+'（'+(s.source==='selected'?'手动插件':s.source==='manual'?'手动引用':'自动')+'）').join('、')}</span></div>`:t.plugins?.mode==='none'?'<div class="pluginStrip mutedStrip">'+icon('layers',12)+'<span>本轮已关闭插件注入</span></div>':''}
  ${vibeCard(t)}
@@ -1459,7 +1459,7 @@ function details(){
  const target=engTarget(t),fullTarget=engPath(t,true)
  const metrics=summarizeTaskMetrics(t)
  const brRec=extractBranchRecord(t,branchRecords,project?.id)
- return `<div class="block"><div class="row">${badge(t)}<small>${t.mode==='write'?'文件修改':(modes[t.mode]||external)[0]}</small></div>
+ return `<div class="block"><div class="row">${badge(t)}<small>${t.starter?'首次协作':t.mode==='write'?'文件修改':(modes[t.mode]||external)[0]}</small></div>
  <h3>${esc(titleFor(t))}</h3>
  <div class="property">${t.mode==='external'?'交接给':t.engineering||auto?'开发成员':'负责人'}<span>${avatar(t.lead)}${names[t.lead]}</span></div>
  ${t.teamConfig?'<div class="property">分工<span>'+(t.teamConfig.strategy==='auto'?'按需分工':'全员参与')+(t.teamConfig.draft?' · 交付草稿':'')+'</span></div>':''}
@@ -1497,7 +1497,7 @@ function details(){
  ${t.assignments?.length?'<details class="assigned"><summary>查看本轮分工</summary>'+t.assignments.map(s=>'<p><b>'+names[s.agent]+'</b> · '+esc(s.job)+'</p>').join('')+'</details>':''}
  ${t.visual?.plan?.workers?.length?'<details class="assigned"><summary>自动分工（'+t.visual.plan.workers.length+' 位成员）</summary>'+t.visual.plan.workers.map(w=>'<p><b>'+esc(names[w.agent]||w.agent)+'</b> · '+esc(w.scope||'')+(w.files?.length?' ('+w.files.map(esc).join(', ')+')':'')+'</p>').join('')+'</details>':''}
  ${t.visual?.opinions?.length?'<details class="assigned"><summary>成员意见（'+t.visual.opinions.length+' 条）</summary>'+t.visual.opinions.map(o=>'<p><b>'+esc(names[o.agent]||o.agent)+'</b> · '+esc(o.answer||'')+'</p>').join('')+'</details>':''}
- ${t.mode==='parallel'&&t.runs.length>1?'<p class="quiet">独立评审 · 共享同一基线</p>':''}
+ ${t.mode==='parallel'&&!t.starter&&t.runs.length>1?'<p class="quiet">独立评审 · 共享同一基线</p>':''}
  </div>
  ${t.version?`<div class="block"><h4>相关文件</h4>${act(t.draft?'review':'version','查看文件',icon('file')+esc(project.file)+'<span class="spacer"></span>v'+(t.applied||t.version)+icon('right'),'filecard',t.draft?t.id:t.version)}
  ${t.checks?checks(t.checks):''}</div>`:auto?`<div class="block"><h4>变更文件${auto.changes?.length?' <span>'+auto.changes.length+' 个</span>':''}</h4>${auto.changes?.length?auto.changes.map(c=>'<div class="autoFileRow"><span class="opTag '+c.op+'">'+(c.op==='create'?'新增':'修改')+'</span><code title="'+esc(c.path)+'">'+esc(c.path)+'</code></div>').join('')+act('review','查看整批差异',icon('terminal')+'<span>'+(auto.undone?'已整批撤回 · 查看差异':auto.written?'已整批写回 · 查看差异':'查看全部差异')+'</span>'+icon('right'),'filecard',t.id):'<p class="quiet">测试与复核全部通过后才会生成可审批变更。</p>'}<p class="quiet engFullPath">${esc(t.workspace||'')}</p></div>`:target?`<div class="block"><h4>目标工程文件</h4>${act(t.draft?'review':'refHistory',fullTarget,icon('code')+'<span class="filecardName">'+esc(target.name)+'</span><span class="spacer"></span>'+(t.draft?(t.undone?'已撤回':t.written?'已写回':'查看差异'):'原文')+icon('right'),'filecard',t.draft?t.id:t.id+':'+t.refs.indexOf(target))}<p class="quiet engFullPath">${esc(fullTarget)}</p></div>`:''}
@@ -3377,7 +3377,7 @@ function route(){
  if(!t||room!=='group'){el.replaceChildren();delete el.dataset.route;return}
  const others=tasks().filter(x=>x.id!==t.id&&['running','question','approval'].includes(x.status))
  const parallel=t.mode==='parallel'
- const steps=isAutoLike(t)?autonomousSteps(t):t.engineering?engineeringSteps(t):t.mode==='team'?teamSteps(t):t.peer?[[t.lead,parallel?'独立评审':t.mode==='write'&&t.lead==='claude'?'初稿':'分工'],[t.peer,parallel?'独立评审':'复核'],[t.lead,parallel?'汇总':'修订']]:[[t.lead,t.mode==='external'?'手动交接':t.mode==='image'?'生图':'答复']]
+ const steps=t.starter&&parallel?[[t.lead,'方案一'],[t.peer,'方案二'],[t.lead,'合稿']]:isAutoLike(t)?autonomousSteps(t):t.engineering?engineeringSteps(t):t.mode==='team'?teamSteps(t):t.peer?[[t.lead,parallel?'独立评审':t.mode==='write'&&t.lead==='claude'?'初稿':'分工'],[t.peer,parallel?'独立评审':'复核'],[t.lead,parallel?'汇总':'修订']]:[[t.lead,t.mode==='external'?'手动交接':t.mode==='image'?'生图':'答复']]
  const activeQ=t.status==='question'?normalizeTaskQuestion(t.question):null
  const html=`<div class="routeLine ${t.mode==='team'||isAutoLike(t)||steps.length>3?'groupRun':''}">
  ${act(activeQ?'focusQuestion':'select',activeQ?'定位待回答卡片':'定位当前任务',badge(t)+icon('right',12),'jump',t.id)}
