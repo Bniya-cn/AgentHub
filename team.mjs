@@ -97,10 +97,13 @@ export function computeAgentStats(tasks=[],connections={}){
       quotaFailures:0,
       usdTotal:0,
       usdCount:0,
+      durationCount:0,
+      avgDurationMs:0,
       successRate:0.75,
       avgCostUSD:prof.defaultCostUSD,
       costScore:prof.costEfficiency,
-      quotaExhausted:connections?.[a]==='额度用尽'
+      quotaExhausted:connections?.[a]==='额度用尽',
+      quotaLow:connections?.[a]==='额度低'
     }
   }
   for(const t of Array.isArray(tasks)?tasks:[]){
@@ -108,8 +111,14 @@ export function computeAgentStats(tasks=[],connections={}){
     for(const r of Array.isArray(t.runs)?t.runs:[]){
       if(!r||!Object.hasOwn(stats,r.agent))continue
       const s=stats[r.agent]
+      if(r.question||r.helpRequest||!['done','failed'].includes(r.status))continue
       if(r.status==='done'){
         s.runs++;s.successes++
+        const elapsed=r.end-r.start
+        if(Number.isFinite(elapsed)&&elapsed>0){
+          s.durationCount++
+          s.avgDurationMs+=(elapsed-s.avgDurationMs)/s.durationCount
+        }
       }else if(r.status==='failed'){
         s.runs++;s.failures++
         if(isQuotaError(r.error))s.quotaFailures++
@@ -153,9 +162,13 @@ export function scoreAgent({agent,domain='code',role='worker',stats=null,costWei
   const wHist=0.37
   const wCap=Math.max(0.1,1-wCost-wHist)
   let rawScore=wCap*capability+wHist*successRate+wCost*costEfficiency
+  if(s?.durationCount>=2)rawScore+=0.12*(1/(1+s.avgDurationMs/30000)-0.5)
   if(s?.quotaExhausted)rawScore-=0.6
+  if(s?.quotaLow)rawScore-=0.12
   const score=Math.round(rawScore*10000)/10000
-  const reason='能力匹配 '+Math.round(capability*100)+'% · 历史成功率 '+Math.round(successRate*100)+'% · 成本效率 '+Math.round(costEfficiency*100)+'%'
+  const reason='能力匹配 '+Math.round(capability*100)+'% · '+(s?.runs?'历史成功 '+s.successes+'/'+s.runs:'暂无历史')+
+    (s?.durationCount?' · 平均 '+(s.avgDurationMs/1000).toFixed(1)+' 秒':'')+
+    (s?.usdCount?' · 已报告均费 $'+s.avgCostUSD.toFixed(4):' · 费用未报告')+(s?.quotaLow?' · 额度低':'')
   return {
     agent,
     score,
@@ -175,7 +188,7 @@ export function rankAgents({available={},exclude=new Set(),domain='code',role='w
   const effectiveStats=stats||computeAgentStats([],connections)
   const scored=[]
   for(const a of TEAM_AGENTS){
-    if(available[a]!==true||ex.has(a)||(a==='claude'&&role!=='worker'))continue
+    if(available[a]!==true||ex.has(a)||(a==='claude'&&role!=='worker')||connections[a]==='额度用尽'||connections[a]==='待登录'||effectiveStats[a]?.quotaExhausted)continue
     const item=scoreAgent({agent:a,domain,role,stats:effectiveStats})
     if(item)scored.push(item)
   }

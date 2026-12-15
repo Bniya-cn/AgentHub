@@ -782,8 +782,15 @@ dialog.wide{width:min(740px,95vw)}
 .diagSummary>div{flex:1;min-width:180px;display:grid;gap:3px}
 .diagItemBody{flex:1;min-width:0;display:grid;gap:2px}
 .diagHint{color:#35594a}
-.diagMembers{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-.diagMember{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:7px;border:1px solid var(--line);background:#fff;font-size:11px}
+.diagMembers{display:grid;gap:6px;margin-top:8px}
+.diagMember{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:9px;border:1px solid var(--line);background:#fff;font-size:13px}
+.diagMember>div{flex:1;min-width:0;overflow-wrap:anywhere}
+.diagMember>div>small{display:inline;font-size:11px}
+.diagMember .probeHint{display:block;font-size:12px;margin-top:3px}
+.diagMember.ready .probeHint{color:var(--green)}
+.diagMember.missing .probeHint{color:#924314}
+.diagMember button{white-space:nowrap;font-size:12px;padding:6px 9px}
+@media(max-width:620px){.toolStatusRow:has(.diagMembers){display:grid;grid-template-columns:minmax(0,1fr);justify-items:start}.toolStatusRow:has(.diagMembers) .diagItemBody{width:100%}}
 .diagMember.ready{border-color:#b6e0cc;background:#eef9f3}
 .diagMember.missing{opacity:.78}
 .diagMember .avatar{width:18px;height:18px;border-radius:5px}
@@ -838,6 +845,41 @@ dialog.wide{width:min(740px,95vw)}
 .browseBadge{color:var(--green);font-weight:550}
 .browseSourceText,.browseTextFold{margin-top:6px}
 .teamRelStrip{display:flex;gap:5px;flex-wrap:wrap;margin:8px 0 10px}
+.steerForm label{display:grid;gap:7px;margin-bottom:16px;font-weight:550}
+.steerForm select,.steerForm textarea{border:1px solid #c5d8cf;border-radius:10px;padding:10px 12px;background:white;color:inherit;font:inherit;font-weight:400;min-width:0;width:100%}
+.steerForm textarea{line-height:1.6;resize:vertical}
+#steerError{color:#9b3426;font-size:13px}
+#shelfFilter{width:100%;padding:10px 12px;border:1px solid #bdd4c7;border-radius:9px;background:#fafcfb}
+#shelfRows{max-height:48vh;overflow:auto;margin-top:8px}
+.shelfRow{display:flex;justify-content:space-between;align-items:center;width:100%;gap:14px;padding:12px 8px;text-align:left;border-bottom:1px solid var(--line);border-radius:0}
+.shelfRow:hover{background:#f2f9f6}
+.shelfRow .shelfText{display:grid;gap:5px;min-width:0;flex:1}
+.shelfText>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shelfText>span{font-size:13px;color:#34483f}
+.shelfRow small{color:var(--muted);font-size:11px}
+.shelfRow b,#shelfNotice{font-size:12px;color:var(--green);flex:none}
+.shelfRow:disabled{opacity:.65}
+.modelTabs{display:flex;gap:4px;background:#eff4f1;padding:4px;border-radius:11px}
+.modelTabs button{flex:1;color:var(--muted);padding:8px;border-radius:8px}
+.modelTabs [aria-pressed=true]{color:var(--green);background:white;box-shadow:0 1px 4px #163c301c;font-weight:600}
+#modelScope,.modelNote{font-size:13px;color:var(--muted);margin:12px 0 6px;overflow-wrap:anywhere}
+.modelLine{display:grid;grid-template-columns:181px minmax(0,1fr);align-items:center;gap:8px;padding:14px 0;border-bottom:1px solid var(--line)}
+.modelLine>label{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:560}
+.modelLine .avatar{width:25px;height:25px;border-radius:7px;flex:none}
+.modelLine select{width:100%;min-width:0;border:1px solid #cedfd6;border-radius:9px;background:white;font:inherit;font-size:13px;padding:10px;color:inherit;text-overflow:ellipsis}
+.modelLine .thinkLevel{grid-column:2;color:var(--muted);font-size:12px;font-weight:400;justify-content:flex-end}
+.thinkLevel select{width:120px;padding:6px}
+#resetModels{margin-right:auto;color:var(--green)}
+#modelError{color:#a13a2c;font-size:13px}
+.roomModel{color:var(--green);background:#edf6f1;text-overflow:ellipsis;font-size:12px;min-width:0;padding:5px 8px;gap:4px;border-radius:8px}
+.modelBadge{font-size:11px;overflow-wrap:anywhere}
+.who:has(.modelBadge){flex-wrap:wrap}
+@media(max-width:720px){
+ .modelLine{grid-template-columns:minmax(0,1fr);padding:10px 0}
+ .modelLine .thinkLevel{grid-column:1}
+ .roomModel{display:none}
+ #dialog:has(.modelTabs) footer{position:sticky;bottom:0;background:white;padding:12px;gap:5px}
+}
 details[open]>summary .relInline{display:none}
 .evRelTag{color:var(--green);font-size:11px;padding:3px 7px;border-radius:6px;background:#e3f3ed;white-space:normal}
 .evRelTag.cover,.evRelTag.help{color:#245393;background:#e7f0ff}

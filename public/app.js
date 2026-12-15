@@ -10,9 +10,10 @@ import {
  safeHttpUrl,questionDraftKey,normalizeTaskQuestion,needsDiscussOnlyFallback,
  normalizeTaskAnswers,normalizeTaskBrowse,countPendingTasks
 } from './hub100.js'
-const APP_VERSION='1.1.0'
+const APP_VERSION='1.2.0'
 const $=selector=>document.querySelector(selector)
 const glyphs={
+ models:'M3 7h5m4 0h9M3 17h9m4 0h5M12 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M16 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
  fold:'M3 5h18v14H3z M9 5v14', check:'m4 12 5 5L20 6', close:'M6 6l12 12M18 6 6 18',plus:'M12 5v14M5 12h14',
  folder:'M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',down:'m6 9 6 6 6-6',right:'m9 6 6 6-6 6',
  hash:'M10 3 6 21M18 3l-4 18M4 9h17M3 15h17',group:'M14 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M12 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 4q6 3 0 7M17 14q5 1 5 6',
@@ -184,6 +185,8 @@ function syncModeAgents(nextMode=mode){
  if(resolved.peer)peer=resolved.peer
 }
 let diagCache=null,diagLoading=false,diagDismissed=false
+const probes=new Map()
+const probeKey=agent=>JSON.stringify([project.id,state.modelSettings.project[agent]||state.modelSettings.global[agent]])
 let updateState={checking:false,result:null}
 const artifactView={projectId:'',mode:'browse',kind:'all',selectedId:'',selectedFile:'',fileForId:'',htmlMode:'sandbox',compareBase:'',compareNext:'',compareFile:'',comparePair:'',loadingFile:false,error:''}
 // Reset Artifact Center selection state on project change (and optionally category filter).
@@ -459,7 +462,7 @@ function renderPluginPopover(focusName=''){
  }
 }
 let candidates=[],token,option=0,lookup=0,library,uploadTarget,loadingRefs=0
-const refKind={skill:'Skill',document:'项目文件',file:'工程文件',upload:'本机文件'}
+const refKind={skill:'Skill',document:'项目文件',file:'工程文件',upload:'文本快照',result:'共享成果'}
 const traceOpen=new Map()
 const answerOpen=new Map()
 const errorOpen=new Map()
@@ -530,6 +533,7 @@ function currentPhase(r){
 function duration(r){
  return r.end?elapsed(r.end-r.start):'<span data-start="'+r.start+'">'+Math.max(0,Math.floor((Date.now()-r.start)/1000))+' 秒</span>'
 }
+const redirected=(task,r)=>task?.steering?.some(n=>n.runId===r?.id)
 function trace(r,full=false,task){
  if(!r.start)return ''
  const events=r.activity||[], running=r.status==='running'
@@ -537,7 +541,7 @@ function trace(r,full=false,task){
  const parent=full?project.tasks.find(t=>t.runs.includes(r)):task
  const context=r.activity&&parent?.version?' · 文件 v'+parent.version:''
  const rows=[{at:r.start,label:'收到任务 · '+r.role+context},...events.map(e=>({at:e.at,label:eventName[e.kind],text:e.text}))]
- if(r.end)rows.push({at:r.end,label:statuses[r.status]})
+ if(r.end)rows.push({at:r.end,label:redirected(task,r)?'已按插话重新开始':statuses[r.status]})
  const list='<ol class="activityList">'+rows.map(x=>'<li><time>'+new Date(x.at).toLocaleTimeString('zh-CN',{hour12:false})+'</time><span>'+esc(x.label)+(x.text?' · '+esc(x.text):'')+'</span></li>').join('')+'</ol>'
  if(full)return list+(!r.activity?'<p class="quiet">这条历史记录只有起止时间。</p>':'')
  const open=traceOpen.get(r.id)??running
@@ -611,18 +615,20 @@ function navigation(){
  ${act('inbox',pendingTitle,icon('inbox',18)+'待处理'+(pending?'<span class="count gold">'+pending+'</span>':''),'nav')}
  <div class="navlabel">项目群</div>
  ${act('roster','项目分工',icon('group',17)+'项目分工'+icon('right',13),'nav roleNav')}
+ ${act('modelDefaults','默认模型',icon('models',17)+'默认模型'+icon('right',13),'nav roleNav')}
  ${state.team?.projectId&&!teamGroup?act('project','切换到工程群',icon('group',18)+esc(state.projects.find(x=>x.id===state.team.projectId)?.name||'工程群'),'nav',state.team.projectId):''}
  ${act('room',teamGroup?project.name:'项目协作',icon('hash',18)+(teamGroup?esc(project.name):'项目协作')+(groupQuestions?'<span class="count gold" title="等你回答">'+groupQuestions+'</span>':active&&room==='group'?'<i class="pulse"></i>':''),'nav '+(room==='group'?'chosen':''),'group')}
  <div class="navlabel">私聊</div>
  ${members.map(a=>{const dmQ=project.tasks.filter(t=>t.room===a&&t.status==='question').length;return act('room','私聊 '+names[a],avatar(a)+'<span>'+names[a]+'</span>'+(dmQ?'<span class="count gold" title="等你回答">'+dmQ+'</span>':connection(a)==='已回应'?'<i class="dot" title="本次启动后已回应"></i>':'<small>'+connection(a)+'</small>'),'nav member '+(room===a?'chosen':''),a)}).join('')}
  ${state.team?act('team','工程协作记录',icon('layers',16)+'工程协作<span class="count">'+state.team.runs.filter(r=>r.status==='done').length+' / '+state.team.runs.length+'</span>','nav'):''}
  <div class="navlabel">项目工具</div>
+ ${act('sharedResults','引用共享成果',icon('relay',17)+'<span>共享成果</span><small>引用</small>','nav doc wsNav')}
  ${act('workspace',project.workspace?'关联工程：'+project.workspace:'关联工程',icon('folder',17)+'<span>关联工程</span><small>'+esc(project.workspace?repoName(project.workspace):'未关联')+'</small>','nav doc wsNav'+(project.workspace?' linked':''))}
  ${act('toggleVisual','打开或收起点选预览（支持静态 / Vite / Next）',icon('target',17)+'<span>点选预览</span>'+(visualState().preview?'<i class="pulse" title="内嵌预览运行中"></i>':'<small>'+(project.workspace?'可用':'先关联')+'</small>'),'nav doc wsNav'+(visualState().preview?' linked':''))}
  ${project.workspaceInfo&&(project.workspaceInfo.kind==='pnpm-workspace'||project.workspaceInfo.kind==='vitest-project')?act('showWorkspaceTools','工程检查与本地预览',icon('terminal',17)+'<span>检查与预览</span>'+(project.preview?.status==='running'?'<i class="pulse" title="本地预览运行中"></i>':'<small>'+(project.workspaceInfo.vitestReady?'就绪':'缺依赖')+'</small>'),'nav doc wsNav'+(project.preview?.status==='running'?' linked':'')):''}
  ${act('openArtifacts','打开成果中心浏览、预览下载与版本比较',icon('package',17)+'<span>成果中心</span>'+(activeArtJob?'<i class="pulse" title="插件正在执行"></i>':artCount?'<span class="count">'+artCount+'</span>':'<small>空</small>'),'nav doc wsNav'+(activeArtJob||artCount?' linked':''))}
  ${act('showPlugins','内置自动插件、执行插件与工作台能力',icon('layers',17)+'<span>插件与能力</span><small>'+(project.autoPlugins!==false?'已开启':'已关闭')+'</small>','nav doc wsNav'+(project.autoPlugins!==false?' linked':''))}
- ${act('showDiagnostics','首次使用依赖诊断与手动检查升级',icon('shield',17)+'<span>依赖诊断与升级</span>'+(diagWarn?'<span class="count gold">待查</span>':'<small>就绪</small>'),'nav doc wsNav'+(diagWarn?'':' linked'))}
+ ${act('showDiagnostics','首次使用依赖诊断与手动检查升级',icon('shield',17)+'<span>依赖诊断与升级</span>'+(diagWarn?'<span class="count gold">待查</span>':'<small>检测</small>'),'nav doc wsNav'+(diagWarn?'':' linked'))}
  ${act('external','外部交接',icon('relay',17)+'外部交接','nav')}
  ${act('openFile','查看项目文件',icon('file',17)+'<span>'+esc(project.file)+'</span>','nav doc')}
  `
@@ -631,7 +637,7 @@ function navigation(){
  const visualTopBtn=`<button type="button" class="visualTopBtn${vst.preview?' live':''}" data-action="toggleVisual" title="打开点选预览（支持静态 / Vite / Next）" aria-pressed="${vst.open&&room==='group'}">${icon('target',15)}<span>点选预览</span>${vst.preview?'<i class="pulse"></i>':''}</button>`
  const modeSwitch=`<div class="modeSwitch" role="group" aria-label="项目使用模式">${act('setUserMode','开发者模式','开发者',isVibe()?'':'picked','developer')}${act('setUserMode','Vibe 爱好者模式','Vibe',isVibe()?'picked':'','vibe')}</div>`
  $('#topbar').innerHTML=act('nav','打开侧栏',icon('menu',21),'icon navtoggle')+
-  (room==='group'?`<div class="roomTitle"><b>#</b> ${esc(project.name)}</div><span class="roommeta" title="${esc(project.workspace||'')}">${activeAgents().length} 位参与${project.workspace?' · 工程 '+esc(repoName(project.workspace)):''}</span>`:avatar(room)+'<div class="roomTitle">'+names[room]+'</div><span class="roommeta">'+source[room]+'</span>')+
+  (room==='group'?`<div class="roomTitle"><b>#</b> ${esc(project.name)}</div><span class="roommeta" title="${esc(project.workspace||'')}">${activeAgents().length} 位参与${project.workspace?' · 工程 '+esc(repoName(project.workspace)):''}</span>`:avatar(room)+'<div class="roomTitle">'+names[room]+'</div>'+act('modelDefaults','切换默认模型',esc(modelLabel(state.modelSettings.project[room]||state.modelSettings.global[room]))+icon('down',12),'roomModel'))+
   '<div class="spacer"></div>'+visualTopBtn+modeSwitch+(room==='group'?act('info','群成员',members.map(avatar).join(''),'faces'):'')+
   act('showPanel','任务详情',icon('fold',19),'icon')
 }
@@ -702,7 +708,7 @@ function tools(){
  const plugChips=plug.mode==='none'
   ?'<span class="chip pluginChip mutedChip"><span class="chipName">本次不用插件</span>'+act('resetPluginMode','恢复自动匹配插件',icon('close',13),'drop','')+'</span>'
   :plug.mode==='manual'?plug.skills.map(name=>'<span class="chip pluginChip"><span class="chipName" title="'+esc(name)+'">插件 · '+esc(pluginLabelOf(name))+'</span>'+act('dropPlugin','取消插件 '+name,icon('close',13),'drop',name)+'</span>').join(''):''
- $('#citations').innerHTML=plugChips+attached().map((v,i)=>'<span class="chip'+(mode==='engineering'&&!isDM&&v.kind==='file'?' targetChip':'')+'">'+act('seeRef','预览 '+v.name,(v.kind==='skill'?'/ ':'@ ')+esc(v.name),'chipName',i)+act('dropRef','移除 '+v.name,icon('close',13),'drop',i)+'</span>').join('')
+ $('#citations').innerHTML=plugChips+attached().map((v,i)=>'<span class="chip'+(mode==='engineering'&&!isDM&&v.kind==='file'?' targetChip':'')+'">'+act('seeRef','预览 '+v.name,(v.kind==='skill'?'/ ':'@ ')+esc(v.label||v.name),'chipName',i)+act('dropRef','移除 '+v.name,icon('close',13),'drop',i)+'</span>').join('')
  input.placeholder=isDM?'给 '+names[room]+' 发私信，- 选 Skill，@ 引用文件…':mode==='visual'?(vst.pick?'输入一句自然语言描述怎么改 <'+(vst.pick.tag||'元素')+'>…':'先在上方「点选预览」按画布右下角「点选元素」再点目标，然后输入修改要求…'):vibe?'描述你想实现或优化的产品功能、页面板块和体验目标…':mode==='autonomous'?'描述需要自主探索、修改或新增的功能需求（可选 @ 引用资料）…':mode==='engineering'?(engFiles.length===1?'描述对 '+engFiles[0].name+' 的改动要求…':'先用 @ 选 1 个已关联工程文件，再描述改动要求…'):'输入任务，- 选 Skill，@ 引用文件或点名成员…'
  updateSend()
 }
@@ -938,6 +944,7 @@ function actions(t){
  if(t.imported)return a('continueGroup','接着讨论','relay')
  if(t.mode==='external')return t.status==='waiting'?(state.grokReady&&t.lead==='grokbot'&&!t.delivery?a('postBrief','发送至 Routine','send'):'')+(!t.delivery||t.delivery==='declined'?a('brief','复制交接单','copy'):'')+a('receive','回填结果','edit','primary')+a('stop','停止跟进'):(t.status==='done'?a('handoff','交给队友','relay'):'')
  if(t.status==='question')return a('stop','停止','stop','minor danger')
+ if(t.mode==='team'&&t.status==='running'&&t.runs.some(r=>r.status==='running'))return a('steer','插话','edit','primary')+a('stop','停止','stop','minor danger')
  if(['running','queued'].includes(t.status))return a('stop','停止','stop','minor danger')
  if(t.status==='approval')return a('review',isAutoLike(t)?'审阅并整批写回':t.engineering?'审阅并写回':'审阅草稿','edit','primary')+a('revise','返工','back')
  if(t.room!=='group')return ['failed','stopped','interrupted'].includes(t.status)?a('retry','重新发送','back'):''
@@ -1377,7 +1384,7 @@ function timeline(t,i){
  const sig=taskRenderSig(t,vibe)
  return `<article id="job-${t.id}" data-sig="${esc(sig)}">
  <div class="jobline">${act('select','查看此任务',icon((modes[t.mode]||external)[2],14)+' '+(modes[t.mode]||external)[0]+(auto?' · '+esc(repoName(t.workspace)):target?' · '+esc(target.name):t.version?' · v'+t.version:'')+(t.parent?' · 接续':'')+' '+icon('right',13),'jobtitle',t.id)}${badge(t)}<time>${when(t.at)}</time></div>
- ${t.refs?.length?'<div class="sentRefs">'+t.refs.map((v,i)=>act('refHistory','查看引用 '+v.name,(v.kind==='skill'?'/ ':'@ ')+esc(v.name),'chipName',t.id+':'+i)).join('')+'</div>':''}
+ ${t.refs?.length?'<div class="sentRefs">'+t.refs.map((v,i)=>act('refHistory','查看引用 '+v.name,(v.kind==='skill'?'/ ':'@ ')+esc(v.label||v.name),'chipName',t.id+':'+i)).join('')+'</div>':''}
  ${autoSkills.length?`<div class="pluginStrip">${icon('layers',12)}<span>本轮生效指南：${autoSkills.map(s=>esc(s.label||s.name)+'（'+(s.source==='selected'?'手动插件':s.source==='manual'?'手动引用':'自动')+'）').join('、')}</span></div>`:t.plugins?.mode==='none'?'<div class="pluginStrip mutedStrip">'+icon('layers',12)+'<span>本轮已关闭插件注入</span></div>':''}
  ${vibeCard(t)}
  ${t.visual?renderVisualSummary(t,vibe):''}
@@ -1387,11 +1394,11 @@ function timeline(t,i){
  ${renderBrowseSource(t)}
  ${renderAnswerHistory(t)}
  ${t.runs.map((r,j)=>`<section class="reply">
- ${avatar(r.agent)}<div><div class="who"><strong>${names[r.agent]}</strong>${r.agent==='claude'?'<span class="model">DeepSeek</span>':''} <small>${esc(r.role)}</small><time>${time(r.start)}</time></div>
+ ${avatar(r.agent)}<div><div class="who"><strong>${names[r.agent]}</strong>${r.agent==='claude'?'<span class="model">DeepSeek</span>':''} <small>${esc(r.role)}</small>${r.requestedModel?'<small class="modelBadge">'+esc(r.modelReported?r.model:'指定 '+r.requestedModel)+'</small>':''}<time>${time(r.start)}</time></div>
  ${t.mode==='external'?'':vibe?'<details class="techFold"><summary>展开执行过程 · '+duration(r)+'</summary>'+trace(r,false,t)+'</details>':trace(r,false,t)}
- ${r.answer?`${renderAnswer(r,vibe)}<div class="replytools">${act('copy','复制',icon('copy',13)+'复制','textbtn',r.id)}${dm?act('share','转入项目群',icon('relay',14)+'转入项目群','textbtn',r.id):''}</div>`:r.status==='running'?'':'<small>'+statuses[r.status]+'</small>'}
+ ${r.answer?`${renderAnswer(r,vibe)}<div class="replytools">${act('copy','复制',icon('copy',13)+'复制','textbtn',r.id)}${dm?act('share','转入项目群',icon('relay',14)+'转入项目群','textbtn',r.id):''}</div>`:r.status==='running'?'':'<small>'+(redirected(t,r)?'已按插话重新开始':statuses[r.status])+'</small>'}
  ${r.handoff?`<div class="transfer">${icon('arrow',15)}<div><b>交给 ${names[t.peer]}</b>${esc(r.handoff)}</div></div>`:''}
- </div></section>`).join('')}
+ </div></section>${(t.steering||[]).filter(n=>n.runId===r.id).map(n=>`<div class="mine"><div><small>补充给 ${esc(names[n.agent])} · ${time(n.at)}</small><br>${rich(n.text)}</div></div>`).join('')}`).join('')}
  ${renderQuestionCard(t)}
  ${resumedWaiting?'<div class="typing"><i></i><i></i><i></i>已收到回答，正在继续推进…</div>':''}
  ${t.picture&&t.status==='done'?`<div class="art"><img src="${pictureURL(t)}" alt="Codex 生成的图片" loading="lazy">${act('savePicture','下载图片',icon('download',15)+'下载 PNG','minor',t.id)}</div>`:''}
@@ -1471,8 +1478,8 @@ function details(){
  ${t.status==='question'&&normalizeTaskQuestion(t.question)?`<div class="block"><h4>等你回答</h4><p class="quiet" style="margin:0 0 8px">${esc(names[t.question.agent]||t.question.agent||'成员')}：${esc(normalizeTaskQuestion(t.question).prompt.slice(0,120))}</p>${act('focusQuestion','定位到回答卡片',icon('question',14)+'去回答','primary',t.id)}</div>`:''}
  <div class="block"><h4>执行记录 <span>${finished} / ${total}</span></h4>
  <div class="steps">${t.runs.map((r,i)=>`<button class="step ${r.status}" data-action="log" data-id="${r.id}">
- <span class="stepicon">${icon(r.status==='done'?'check':r.status==='running'?'clock':'close',13)}</span>
- <span><strong>${names[r.agent]}</strong><small>${esc(r.role)} · ${r.end?duration(r):currentPhase(r)+' · '+duration(r)}</small></span>${icon('right',14)}</button>`).join('')}
+ <span class="stepicon">${icon(redirected(t,r)?'edit':r.status==='done'?'check':r.status==='running'?'clock':'close',13)}</span>
+ <span><strong>${names[r.agent]}</strong><small>${esc(redirected(t,r)?'已收到插话':r.role)} · ${r.end?duration(r):currentPhase(r)+' · '+duration(r)}</small></span>${icon('right',14)}</button>`).join('')}
  ${t.status==='queued'?'<p class="quiet">等待上一项完成</p>':''}
  ${t.status==='question'?'<p class="quiet">暂停等待你的回答，回答后继续执行</p>':''}
  </div>
@@ -1575,7 +1582,7 @@ function showLog(r){
   const pos=dialog.open?dialog.scrollTop:0
   modal('执行记录',`<div data-run-log="${r.id}" class="person">${avatar(r.agent)}${names[r.agent]} · ${esc(r.role)} ${badge(r)}</div>
   ${trace(r,true)}
-  <dl>${Object.entries({'原生会话':r.session,'运行编号':r.id,'执行来源':r.provider,'模型 / 入口':r.model,'开始时间':new Date(r.start).toLocaleString(),'结束时间':r.end&&new Date(r.end).toLocaleString(),'输入 / 输出':r.input!=null?r.input+' / '+r.output+' tokens':null,'缓存读取':r.cache!=null?r.cache+' tokens':null,'费用来源':charge(r),'输入摘要 SHA-256':r.promptHash}).map(([k,v])=>v?'<dt>'+k+'</dt><dd>'+esc(v)+'</dd>':'').join('')}</dl><pre>${esc(r.answer||r.error||r.late||statuses[r.status])}</pre>`)
+  <dl>${Object.entries({'原生会话':r.session,'运行编号':r.id,'执行来源':r.provider,'指定模型':r.requestedModel,'成员回报模型':r.modelReported?r.model:null,'模型 / 入口':r.modelReported?null:r.model,'开始时间':new Date(r.start).toLocaleString(),'结束时间':r.end&&new Date(r.end).toLocaleString(),'输入 / 输出':r.input!=null?r.input+' / '+r.output+' tokens':null,'缓存读取':r.cache!=null?r.cache+' tokens':null,'费用来源':charge(r),'输入摘要 SHA-256':r.promptHash}).map(([k,v])=>v?'<dt>'+k+'</dt><dd>'+esc(v)+'</dd>':'').join('')}</dl><pre>${esc(r.answer||r.error||r.late||statuses[r.status])}</pre>`)
   dialog.scrollTop=pos
 }
 function showTeam(){
@@ -2277,6 +2284,7 @@ document.addEventListener('click',async e=>{
  case 'useTeam':case 'saveTeam':await applyRoster(a);break
  case 'close':dialog.close();break
  case 'nav':document.body.classList.add('shownav');break
+ case 'modelDefaults':dismiss();showModels();break
  case 'dismiss':dismiss();break
  case 'room':roomChange(id);break
  case 'select':go(t);break
@@ -2316,11 +2324,12 @@ document.addEventListener('click',async e=>{
  case 'cancelRef':ref=null;tools();break
  case 'skillMenu':case 'fileMenu':input.focus();searchRefs(a==='skillMenu'?'-':'@');break
  case 'chooseRef':await chooseReference(Number(id));break
+ case 'sharedResults':showSharedResults();break
  case 'dropRef':references.set(draftKey(),attached().filter((_,i)=>i!==Number(id)));tools();input.focus();break
  case 'seeRef':case 'refHistory':{
   const [key,index]=id.split(':')
   const v=a==='seeRef'?attached()[Number(id)]:taskBy(key)?.refs[Number(index)]
-  if(v)modal(v.name,'<p class="quiet">'+refKind[v.kind]+' · '+v.body.length.toLocaleString()+' 字符 · '+(a==='seeRef'?'将随本轮任务发送':'发送时的快照')+'</p><pre>'+esc(v.body)+'</pre>')
+  if(v)modal(v.label||v.name,'<p class="quiet">'+refKind[v.kind]+' · '+v.body.length.toLocaleString()+' 字符 · '+(a==='seeRef'?'将随本轮任务发送':'发送时的快照')+'</p><pre>'+esc(v.body)+'</pre>')
   break
  }
  case 'projects':
@@ -2373,6 +2382,21 @@ document.addEventListener('click',async e=>{
  case 'refreshDiagnostics':
   showDiagnostics(true)
   break
+ case 'testConnection':{
+  if(probes.get(id)?.status==='running')break
+  const key=probeKey(id)
+  probes.set(id,{key,status:'running'})
+  showDiagnostics(false)
+  try{
+   const result=await action({action:'testConnection',agent:id,confirm:true})
+   probes.set(id,{key,...result})
+  }catch(err){
+   probes.delete(id);toast(err.message)
+  }finally{
+   if(dialog.open&&activeModalKind==='diagnostics')showDiagnostics(true)
+  }
+  break
+ }
  case 'checkUpdate':{
   if(updateState.checking)break
   updateState={checking:true,result:updateState.result}
@@ -2699,6 +2723,28 @@ document.addEventListener('click',async e=>{
   if(a==='retry')toast('已恢复原任务，确认后发送')
   break
  }
+ case 'steer':{
+  const active=t?.runs.filter(r=>r.status==='running')||[]
+  if(!active.length){toast('这一步已完成');break}
+  modal('给正在工作的成员插话','<div class="steerForm"><label>发给<select id="steerTarget">'+active.map(r=>'<option value="'+esc(r.id)+'">'+esc(names[r.agent])+' · '+esc(r.role)+'</option>').join('')+'</select></label>'+
+   '<label>补充要求<textarea id="steerMessage" maxlength="1000" rows="4" placeholder="例如：时间改到周日，其他信息保持原样。"></textarea></label>'+
+   '<p class="quiet">只重新开始选中的这一步。其他成员继续工作，主持人合稿时也会看到补充。</p><p role="alert" id="steerError"></p></div>',
+   act('close','取消','取消','minor')+act('sendSteer','发送补充','发送补充','primary',t.id))
+  $('#steerMessage').focus()
+  break
+ }
+ case 'sendSteer':{
+  const field=$('#steerMessage'),error=$('#steerError')
+  if(!field.value.trim()){error.textContent='请先填写补充要求。';field.focus();break}
+  b.disabled=true
+  try{
+   await action({action:'steer',task:id,run:$('#steerTarget').value,text:field.value.trim()})
+   if(field.isConnected)dialog.close()
+   await refresh(true)
+   toast('补充已送达，成员正在按新要求继续')
+  }catch(e){error.textContent=e.message}finally{b.disabled=false}
+  break
+ }
  case 'stop':clearQuestionState(project.id,id);await action({action:'stop',task:id});await refresh(true);break
  case 'review':review(t);break
  case 'approve':case 'reject':
@@ -2966,14 +3012,29 @@ async function showDiagnostics(autoFetch=true){
   }
   const statusMap={ok:['已就绪','done'],warn:['建议优化','queued'],missing:['待配置','failed']}
   const rows=(d.items||[]).map(item=>{
-   const [lbl,cls]=statusMap[item.status]||['未知','queued']
-   const membersHtml=item.members
-    ?`<div class="diagMembers">${Object.entries(item.members).map(([k,v])=>`<span class="diagMember ${v.ready?'ready':'missing'}">${avatar(k)}<b>${esc(names[k]||v.label)}</b><small>${v.ready?'已配置':'未配置'}</small></span>`).join('')}</div>`
-    :''
+   const [lbl,cls]=item.members&&item.status==='ok'?['已发现','done']:statusMap[item.status]||['未知','queued']
+   const membersHtml=item.members?'<div class="diagMembers">'+Object.entries(item.members).map(([k,v])=>{
+    const choice=state.modelSettings.project[k]||state.modelSettings.global[k]
+    const probe=probes.get(k)
+    const result=probe?.key===probeKey(k)?probe:null
+    const pending=probe?.status==='running'
+    const login={codex:'codex login',antigravity:'agy login',cursor:'cursor-agent login --device-code'}
+    const hints={
+     running:'正在等待回复，最多 60 秒…',ok:'上次测试收到回复'+(result?.model?' · '+result.model:''),
+     login:k==='claude'?'认证失败，请检查 DeepSeek 配置后重试。':'请在终端运行 '+login[k]+' 后重试。',
+     model:'当前模型不可用，请在「默认模型」换一个再试。',quota:'额度不足，请换成员或等额度恢复后重试。',
+     timeout:'等待回复超时，请检查网络和登录状态后重试。',network:'网络或服务连接失败，请检查网络后重试。',
+     busy:'请求过于频繁，请稍后重试。',failed:'未收到有效回复，请在终端检查 '+v.cmd+' 是否能独立运行。'
+    }
+    const status=v.ready?result?.status:'missing'
+    const detail=v.ready?(hints[status]||'已找到工具，尚未测试'):(v.hint||'未配置')
+    return '<div class="diagMember '+(status==='ok'?'ready':status&&!pending?'missing':'')+'">'+avatar(k)+'<div><b>'+esc(names[k]||v.label)+'</b> <small>'+esc(choice?modelLabel(choice):source[k])+'</small><small class="probeHint" role="status">'+esc(detail)+'</small></div>'+
+     (v.ready?'<button type="button" class="minor" data-action="testConnection" data-id="'+k+'" aria-label="测试连接 '+names[k]+'"'+(pending?' disabled':'')+'>'+(pending?'测试中…':status?'重新测试':'测试连接')+'</button>':'')+'</div>'
+   }).join('')+'</div>':''
    return `<div class="toolStatusRow"><span class="tag ${cls}">${lbl}</span><div class="diagItemBody"><strong>${esc(item.label)}</strong><small>${esc(item.detail)}</small>${item.hint?`<small class="diagHint">指引：${esc(item.hint)}</small>`:''}${membersHtml}</div></div>`
   }).join('')
   return `<div class="diagSummary ${d.status==='ready'?'ok':'warn'}">
-   <span class="tag ${d.status==='ready'?'done':'approval'}">${d.status==='ready'?'核心依赖已就绪':'存在待配置项'}</span>
+   <span class="tag ${d.status==='ready'?'done':'approval'}">${d.status==='ready'?'本机检查通过':'存在待配置项'}</span>
    <div><strong>${esc(d.summary)}</strong><small>AgentHub v${esc(d.version||APP_VERSION)} · ${esc(d.platform||'')}/${esc(d.arch||'')} · ${esc(d.nodeVersion||'')}</small></div>
   </div>
   <div class="toolStatusList">${rows}</div>
@@ -3312,7 +3373,7 @@ function route(){
  ${steps.map(([a,label],i)=>{
   const s=(t.imported?t.runs.find(r=>r.agent===a):t.runs[i])?.status||(t.autonomous?.phase==='testing'&&label==='隔离测试'?'running':t.autonomous?.phase==='verifying'&&label==='页面验收'?'running':'next')
   const sep=i===0?'':parallel&&i===1?icon('plus',14):'<i class="link"></i>'
-  const desc=s==='running'?label+'中':s==='done'?label:s==='next'?(['queued','running','question'].includes(t.status)?'待'+label:label):statuses[s]
+  const desc=redirected(t,t.runs[i])?'按插话重做':s==='running'?label+'中':s==='done'?label:s==='next'?(['queued','running','question'].includes(t.status)?'待'+label:label):statuses[s]
   return sep+`<span class="station ${s}">${avatar(a)}<span>${names[a]}<small>${esc(desc)}${s==='done'?icon('check',12):''}</small></span></span>`
  }).join('')}
  </div>`
@@ -3382,6 +3443,56 @@ async function searchRefs(forced){
   box.scrollTop=0
   highlightOption()
  }catch{if(seq===lookup){pop();toast('无法读取引用列表，请重新打开。')}}
+}
+function showSharedResults(){
+ const rows=[],key=draftKey()
+ const add=(title,source,excerpt,ref)=>rows.push({title,source,excerpt,ref})
+ for(const task of project.tasks.slice().reverse()){
+   if(task.room!=='group')continue
+   const item=(type,title,excerpt,agent)=>add(title,when(task.at)+' · '+task.text.slice(0,38),excerpt,{kind:'result',name:task.id+'/'+type,agent})
+   if(task.picture&&task.status==='done')item('picture','生成图片 · Codex 可读原图',task.text)
+   if(task.browse?.status==='done')item('web','网页 · '+task.browse.title,task.browse.text)
+   if(task.draft)item('draft','草稿 · '+project.file,task.draft)
+   if(task.autonomous?.lastTest)item('tests','测试报告',task.autonomous.lastTest.summary)
+   task.autonomous?.changes?.forEach((c,i)=>item('file/'+i,'代码 · '+c.path,c.after))
+   for(const r of task.runs.slice().reverse()){
+     if(r.status==='done'&&r.answer&&!r.question&&!r.helpRequest)item('run/'+r.id,(names[r.agent]||r.agent)+' · '+r.role,r.answer,r.agent)
+   }
+ }
+ for(const art of projectArtifacts())for(const f of art.files||[]){
+   if(['text','sandbox-html'].includes(classifyArtifactPreview(f))&&f.size<=65536)
+     add(f.name,'成果中心 · '+art.name,art.summary||art.name,{kind:'upload',name:art.id+'/'+f.name,artifact:art.id,file:f.name})
+ }
+ modal('共享成果','<p class="quiet">从当前项目群引用到下一条消息。每次最多 6 项，发送前可预览或移除。图片原图仅发给 Codex，其他成员收到文字说明。</p>'+
+   (rows.length?'<input id="shelfFilter" type="search" placeholder="搜索成员、标题或内容" aria-label="搜索共享成果"><div id="shelfRows"></div>':'<p>还没有可引用的成果。项目群成员交付后会出现在这里。</p>')+
+   '<p id="shelfNotice" role="status"></p>',act('close','完成选择','完成','primary'))
+ if(!rows.length)return
+ const box=$('#shelfRows'),filter=$('#shelfFilter'),notice=$('#shelfNotice')
+ const drawRows=()=>{
+   const query=filter.value.trim().toLowerCase()
+   box.innerHTML=rows.map(({title,source,excerpt,ref},index)=>{
+     if(query&&![title,source,excerpt].some(s=>s?.toLowerCase().includes(query)))return ''
+     const added=attached().some(v=>v.name===ref.name&&v.kind===ref.kind)
+     return '<button type="button" class="shelfRow" title="'+esc(source)+'" value="'+index+'" '+(added?'disabled':'')+'>'+(ref.agent?avatar(ref.agent):icon('file',20))+'<span class="shelfText"><strong>'+esc(title)+'</strong><span>'+esc(excerpt?.slice(0,110).replace(/[*#|]/g,''))+'</span><small>'+esc(source)+'</small></span><b>'+(added?'已引用':'＋ 引用')+'</b></button>'
+   }).join('')||'<p class="quiet">没有符合条件的成果。</p>'
+ }
+ filter.oninput=drawRows
+ box.onclick=async e=>{
+   const btn=e.target.closest('.shelfRow')
+   if(!btn||key!==draftKey())return
+   const {ref,title}=rows[Number(btn.value)]
+   btn.disabled=true
+   try{
+     const row=ref.artifact?{kind:'upload',label:title,name:ref.name,body:await fetchArtifactText(ref.artifact,ref.file)}:
+       await request('reference?'+new URLSearchParams({id:project.id,kind:ref.kind,name:ref.name}))
+     if(key!==draftKey()||!box.isConnected)return
+     attachRef({...row,label:title})
+     notice.textContent='已引用 '+attached().length+' / 6 项'
+     drawRows()
+   }catch(err){notice.textContent=err.message;btn.disabled=false}
+ }
+ drawRows()
+ filter.focus()
 }
 function attachRef(v){
  const items=attached()
@@ -3469,6 +3580,59 @@ function teamSteps(t){
   steps.push([t.lead,t.teamConfig?.draft?'提交草稿':'汇总'])
  }
  return steps
+}
+const effortLabels={low:'低',medium:'中',high:'高',xhigh:'超高',max:'最高'}
+function modelLabel(choice){
+ if(!choice)return '按任务自动选择'
+ return choice.model+(choice.effort?' · '+effortLabels[choice.effort]:'')
+}
+function showModels(){
+ const cfg=state.modelSettings,pid=project.id
+ const draft={global:structuredClone(cfg.global),project:structuredClone(cfg.project)}
+ let scope=Object.keys(cfg.project).length?'project':'global'
+ const original={codex:'按任务选择 · 工作群用 GPT-6.3 Astra',claude:'DeepSeek Flash · 1M',cursor:'跟随 Cursor 默认',antigravity:'按任务选择 · 工程用 Neon XHigh'}
+ modal('默认模型','<div class="modelTabs"><button type="button" value="global">全局默认</button><button type="button" value="project">仅此项目</button></div>'+
+  '<p id="modelScope" class="quiet"></p><div id="modelRows"></div><p class="modelNote">保存后用于新任务。进行中和等你回答的任务沿用原模型。可用性以成员账号为准。</p><div id="modelError" role="alert"></div>',
+  '<button type="button" id="resetModels" class="textbtn">恢复默认</button>'+act('close','取消','取消','minor')+'<button type="button" id="saveModels" class="primary">保存设置</button>',false,'models')
+ const tabs=dialog.querySelectorAll('.modelTabs button'),box=$('#modelRows'),save=$('#saveModels'),reset=$('#resetModels'),error=$('#modelError')
+ const option=(value,label,selected)=>'<option value="'+esc(value)+'"'+(value===selected?' selected':'')+'>'+esc(label)+'</option>'
+ const render=()=>{
+  const local=scope==='project'
+  for(const b of tabs)b.setAttribute('aria-pressed',String(b.value===scope))
+  $('#modelScope').textContent=local?'仅用于「'+project.name+'」，未指定的成员跟随全局。':'适用于所有项目，项目单独指定的模型优先。'
+  reset.textContent=local?'全部跟随全局':'恢复原设置'
+  box.innerHTML=members.map(agent=>{
+   const chosen=draft[scope][agent],base=draft.global[agent]
+   const fallback=local?'跟随全局 · '+(base?modelLabel(base):original[agent]):original[agent]
+   const label=names[agent]+(agent==='claude'?' · DeepSeek':'')
+   const options=option('',fallback,chosen?.model||'')+cfg.choices[agent].map(m=>option(m,m,chosen?.model)).join('')
+   const effort=agent==='codex'&&chosen?'<label class="thinkLevel">思考强度<select id="modelEffort">'+option('','跟随任务',chosen.effort||'')+cfg.efforts.map(v=>option(v,effortLabels[v],chosen.effort)).join('')+'</select></label>':''
+   return '<div class="modelLine"><label for="choose-'+agent+'">'+avatar(agent)+esc(label)+'</label><select id="choose-'+agent+'" data-model="'+agent+'">'+options+'</select>'+effort+'</div>'
+  }).join('')
+ }
+ for(const b of tabs)b.onclick=()=>{scope=b.value;render()}
+ reset.onclick=()=>{draft[scope]={};render()}
+ box.onchange=e=>{
+  const agent=e.target.dataset.model,value=e.target.value
+  if(agent){
+   if(value)draft[scope][agent]={...draft[scope][agent],model:value}
+   else delete draft[scope][agent]
+   if(agent==='codex'){render();$('#choose-codex').focus()}
+  }else if(e.target.id==='modelEffort'){
+   if(value)draft[scope].codex.effort=value
+   else delete draft[scope].codex.effort
+  }
+ }
+ save.onclick=async()=>{
+  save.disabled=true
+  try{
+   for(const key of ['global','project']){
+    if(JSON.stringify(draft[key])!==JSON.stringify(cfg[key]))await action({id:pid,action:'modelSettings',scope:key,models:draft[key]})
+   }
+   dialog.close();await refresh(true);toast('默认模型已保存，下次发送时生效')
+  }catch(e){error.textContent=e.message}finally{save.disabled=false}
+ }
+ render()
 }
 function showRoster(){
  const cfg=roster()

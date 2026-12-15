@@ -188,6 +188,7 @@ test('PPTX 生成器：复用 runAgent 结构化内容真实导出可编辑多�
     id:'proj-pptx',
     kind:'pptx',
     prompt:'为星云协同 2.0 做一份产品发布路演 PPT',
+    models:{antigravity:{model:'gemini-4-neon-medium'}},
     agent:'antigravity',
     signal:new AbortController().signal,
     runner,
@@ -197,6 +198,7 @@ test('PPTX 生成器：复用 runAgent 结构化内容真实导出可编辑多�
   // Verify runAgent invocation stays strictly structured JSON, non-engineering, isolated cwd.
   assert.equal(calls.length,1)
   assert.equal(calls[0].agent,'antigravity')
+  assert.equal(calls[0].choice.model,'gemini-4-neon-medium')
   assert.equal(calls[0].structured,'json')
   assert.equal(calls[0].engineering,false)
   assert.equal(calls[0].image,false)

@@ -55,6 +55,9 @@ final class Desktop: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigation
     func resolveNodePath() -> String? {
         let fm = FileManager.default
         var candidates = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
+        for dir in [".volta/bin", ".local/bin"] {
+            candidates.append(fm.homeDirectoryForCurrentUser.appendingPathComponent(dir + "/node").path)
+        }
         if let rawPath = ProcessInfo.processInfo.environment["PATH"] {
             for dir in rawPath.split(separator: ":") {
                 let candidate = String(dir) + "/node"
@@ -91,7 +94,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigation
                 "/usr/sbin",
                 "/sbin"
             ]
-            env["PATH"] = pathParts.joined(separator: ":")
+            let inherited = (env["PATH"] ?? "").split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
+            env["PATH"] = (pathParts + inherited).joined(separator: ":")
             process.environment = env
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice

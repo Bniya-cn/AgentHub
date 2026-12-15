@@ -7,6 +7,27 @@ import {createInterface} from 'node:readline'
 import {executable,windows,windowsCommand,stopProcess} from './platform.mjs'
 import {extractJsonObject,normalizeQuestionPayload,extractQuestionFromText} from './questions.mjs'
 export const connections={}
+// Presets from the desktop CLIs. Empty selection keeps the existing per-task routing.
+export const modelChoices={
+  codex:['gpt-6.3-astra','gpt-6.2-sol','gpt-6.2-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6-astra','gpt-6-sol','gpt-6-luna','gpt-5.6-luna'],
+  claude:['deepseek-flash[1m]','deepseek-flash'],
+  cursor:['grok-4.7','grok-4.6','composer-2.5','grok-4.5','kimi-k3','kimi-k2.7-code','glm-5.2','glm-5p3','glm-5p3-flash'],
+  antigravity:['neon','carbon','hydrogen'].flatMap(family=>
+    (family==='carbon'?['low','medium','high']:['low','medium','high','xhigh']).map(level=>'gemini-4-'+family+'-'+level)
+  ).concat(['gemini-pro-orchestrator-neon','gemini-pro-orchestrator','gemini-pro-orchestrator-argon'],
+    ['opus','sonnet'].flatMap(family=>['low','medium','high'].map(level=>'claude-'+family+'-5-5-'+level)))
+}
+export const codexEfforts=['low','medium','high','xhigh','max']
+export function validateModels(input){
+  if(!input||typeof input!=='object'||Array.isArray(input))throw Error('请选择默认模型。')
+  const choices={}
+  for(const [agent,item] of Object.entries(input)){
+    if(!Object.hasOwn(modelChoices,agent)||!modelChoices[agent].includes(item?.model))throw Error('请选择该成员支持的模型。')
+    if(item.effort!==undefined&&(agent!=='codex'||!codexEfforts.includes(item.effort)))throw Error('请选择有效的思考强度。')
+    choices[agent]={model:item.model,...(item.effort?{effort:item.effort}:{})}
+  }
+  return choices
+}
 export function readQuota(onChange){
   const exe=executable('antigravity')
   if(!exe)return
@@ -24,8 +45,7 @@ export function readQuota(onChange){
 export function availability(){
   let ds=false
   try{
-    const c=JSON.parse(readFileSync(join(homedir(),'.claude/settings.json'),'utf8'))
-    const endpoint=new URL(process.env.ANTHROPIC_BASE_URL||c.env.ANTHROPIC_BASE_URL)
+    const endpoint=new URL(process.env.ANTHROPIC_BASE_URL||JSON.parse(readFileSync(join(homedir(),'.claude/settings.json'),'utf8')).env?.ANTHROPIC_BASE_URL)
     ds=endpoint.origin==='https://api.deepseek.com'
   }catch{}
   return {codex:Boolean(executable('codex')),claude:ds&&Boolean(executable('claude')),cursor:Boolean(executable('cursor')),antigravity:Boolean(executable('antigravity'))}
@@ -86,6 +106,8 @@ export function parseAgentReply({result,structured=false,image=false,progress=()
       if(qHit.basis)progress({kind:'basis',text:qHit.basis})
       return {answer:qHit.answer,question:qHit.question}
     }
+    const request=extractJsonObject(body,{strictEnvelope:true})
+    if(request?.helpRequest&&typeof request.answer==='string')return {answer:request.answer,helpRequest:request.helpRequest}
     return {answer:body}
   }
   const parsed=extractJsonObject(raw,{strictEnvelope:false})
@@ -112,20 +134,22 @@ export function parseAgentReply({result,structured=false,image=false,progress=()
   if(typeof parsed.basis==='string'&&parsed.basis.trim())progress({kind:'basis',text:parsed.basis.trim()})
   return {answer:parsed.answer.trim(),handoff:typeof parsed.handoff==='string'?parsed.handoff.trim():'',content:typeof parsed.content==='string'?parsed.content:undefined}
 }
-export function cliArgs({agent,session,team=false,engineering=false,image=false,cursorId}){
+export function cliArgs({agent,session,team=false,engineering=false,image=false,cursorId,choice}){
   const cx=agent==='codex',agy=agent==='antigravity',cursor=agent==='cursor'
-  const agyModel=engineering?'gemini-4-neon-xhigh':team?'gemini-4-neon-high':''
+  const agyModel=choice?.model||(engineering?'gemini-4-neon-xhigh':team?'gemini-4-neon-high':'')
+  const cxModel=choice?.model||(team?'gpt-6.3-astra':'')
+  const effort=choice?.effort||(team?'high':'low')
   return agy?[...(agyModel?['--model',agyModel]:[]),'--input-format','stream-json','--output-format','stream-json','--mode','plan','--sandbox',
     '--settings',JSON.stringify({permissions:{deny:['read_file(*)','command(*)','write_file(*)','read_url(*)','mcp(*)','browser(*)']}}),
-    ...(session?['--conversation',session]:[])]:cursor?['-p','--output-format','stream-json','--no-memory','--no-subagents','--tools','','--permission-mode','plan','--disable-web-search',...(session?['--resume',session]:['--session-id',cursorId])]:cx?['exec',image?'--enable':'--disable','image_generation','--ignore-user-config','--disable','shell_tool','--disable','memories','--disable','shell_snapshot','--disable','plugins','-s','read-only','--json','--skip-git-repo-check',...(team?['-m','gpt-6.3-astra','-c','model_reasoning_effort="high"']:['-c','model_reasoning_effort="low"']),...(session?['resume',session]:[]),'-']:
-    ['-p','--output-format','stream-json','--verbose','--include-partial-messages','--no-chrome','--tools','','--strict-mcp-config','--disable-slash-commands','--setting-sources','user','--model','deepseek-flash[1m]',...(session?['--resume',session]:[])]
+    ...(session?['--conversation',session]:[])]:cursor?['-p',...(choice?['--model',choice.model]:[]),'--output-format','stream-json','--no-memory','--no-subagents','--tools','','--permission-mode','plan','--disable-web-search',...(session?['--resume',session]:['--session-id',cursorId])]:cx?['exec',image?'--enable':'--disable','image_generation','--ignore-user-config','--disable','shell_tool','--disable','memories','--disable','shell_snapshot','--disable','plugins','-s','read-only','--json','--skip-git-repo-check',...(cxModel?['-m',cxModel]:[]),'-c','model_reasoning_effort="'+effort+'"',...(session?['resume',session]:[]),'-']:
+    ['-p','--output-format','stream-json','--verbose','--include-partial-messages','--no-chrome','--tools','','--strict-mcp-config','--disable-slash-commands','--setting-sources','user','--model',choice?.model||'deepseek-flash[1m]',...(session?['--resume',session]:[])]
 }
-export function runAgent({agent,prompt,session,signal,cwd,structured,team=false,engineering=false,image=false,progress=()=>{}}){
+export function runAgent({agent,prompt,session,signal,cwd,structured,team=false,engineering=false,image=false,imagePaths=[],choice,progress=()=>{}}){
   const cx=agent==='codex',agy=agent==='antigravity',cursor=agent==='cursor'
   if(!availability()[agent]) throw Error(agent==='claude'?'请检查 Claude Code 及 DeepSeek 服务地址':'找不到本机 '+agent+' 命令')
   const cursorId=cursor&&(session||crypto.randomUUID())
-  const agyModel=engineering?'gemini-4-neon-xhigh':team?'gemini-4-neon-high':''
-  const args=cliArgs({agent,session,team,engineering,image,cursorId})
+  const args=cliArgs({agent,session,team,engineering,image,cursorId,choice})
+  if(cx)for(const path of imagePaths)args.splice(-1,0,'--image',path)
   return new Promise((resolve,reject)=>{
     const env={...process.env}
     for(const k of ['CODEX_THREAD_ID','CODEX_INTERNAL_ORIGINATOR_OVERRIDE','CODEX_SHELL','CLAUDECODE','CLAUDE_CODE_SESSION_ID']) delete env[k]
@@ -195,7 +219,9 @@ export function runAgent({agent,prompt,session,signal,cwd,structured,team=false,
       if(agent==='claude'&&!model)return reject(Error('Claude 未报告 DeepSeek 用量，未将结果交给下一位成员。'))
       connections[agent]='已回应'
       const provider={codex:'Codex',claude:'api.deepseek.com',cursor:'cursor-agent · Grok Build 统一 CLI',antigravity:'Google Antigravity'}[agent]
-      const info={session:id,model:model||(cx?(team?'gpt-6.3-astra · high':'Codex CLI'):agy&&agyModel?agyModel:provider),provider,input:usage?.input_tokens,output:usage?.output_tokens,
+      const selected=args.indexOf(cx?'-m':'--model')
+      const requested=selected<0?'':args[selected+1]+(cx?' · '+(choice?.effort||(team?'high':'low')):'')
+      const info={session:id,model:model||requested||(cx?'Codex CLI':provider),modelReported:Boolean(model),provider,input:usage?.input_tokens,output:usage?.output_tokens,
         cache:usage?.cache_read_tokens??usage?.cached_input_tokens??usage?.cache_read_input_tokens,estimatedUSD:Number.isFinite(cost)?cost:undefined}
       if(image){
         try{

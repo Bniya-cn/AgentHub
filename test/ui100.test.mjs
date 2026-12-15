@@ -143,16 +143,16 @@ async function startTestServer(t,opts={}){
   return {root,inst,base,fake,apiGet,apiPost}
 }
 
-test('server 1.1.0 健康检查、静态资源、安全边界与缺失 artifacts.mjs 优雅降级',async t=>{
+test('server 1.2.0 健康检查、静态资源、安全边界与缺失 artifacts.mjs 优雅降级',async t=>{
   const {base,apiGet,apiPost}=await startTestServer(t,{artifactsMod:null})
 
-  // Health reports compatible app token plus 1.1.0 version string.
+  // Health reports compatible app token plus 1.2.0 version string.
   const hRes=await fetch(base+'/health')
   assert.equal(hRes.status,200)
   const hData=await hRes.json()
   assert.equal(hData.app,'AgentHub-M4')
-  assert.equal(hData.version,'1.1.0')
-  assert.equal(APP_VERSION,'1.1.0')
+  assert.equal(hData.version,'1.2.0')
+  assert.equal(APP_VERSION,'1.2.0')
 
   // All workbench static assets including hub100.js are served with strict headers.
   for(const path of ['/','/app.js','/diff.js','/hub100.js','/style.css','/vct-embed.js','/vct-embed.css']){
@@ -181,7 +181,7 @@ test('server 1.1.0 健康检查、静态资源、安全边界与缺失 artifacts
   assert.match(execErr.error,/artifacts\.mjs/)
 })
 
-test('server 1.1.0 插件执行生命周期：校验、进度、取消、失败恢复、成果读取与安全响应头',async t=>{
+test('server 1.2.0 插件执行生命周期：校验、进度、取消、失败恢复、成果读取与安全响应头',async t=>{
   const stored=[]
   const fileStore=new Map()
   let mode='ok'
@@ -348,7 +348,7 @@ test('server 1.1.0 插件执行生命周期：校验、进度、取消、失败�
   assert.equal(retried.artifact.kind,'model')
 })
 
-test('server 1.1.0 显式确认调用 publishBranch 与 rollbackBranch、安全分支名校验',async t=>{
+test('server 1.2.0 显式确认调用 publishBranch 与 rollbackBranch、安全分支名校验',async t=>{
   const {apiPost,fake}=await startTestServer(t)
 
   // Missing confirm must be rejected without calling hub.
@@ -381,7 +381,7 @@ test('server 1.1.0 显式确认调用 publishBranch 与 rollbackBranch、安全�
   assert.deepEqual(fake.calls.rollbackBranch,[{id:'proj-100',taskId:'task-approved-1'}])
 })
 
-test('server 1.1.0 点选预览多框架识别（静态 / Vite React Vue Svelte / Next）并沿用 visualStart 原 API',async t=>{
+test('server 1.2.0 点选预览多框架识别（静态 / Vite React Vue Svelte / Next）并沿用 visualStart 原 API',async t=>{
   const tmp=mkdtempSync(join(tmpdir(),'agh-fw-'))
   t.after(()=>rmSync(tmp,{recursive:true,force:true}))
 
@@ -431,7 +431,7 @@ test('server 1.1.0 点选预览多框架识别（静态 / Vite React Vue Svelte 
   assert.equal(fake.calls.visualStart[1].entry,'index.html')
 })
 
-test('server 1.1.0 首次使用依赖诊断与手动检查升级（离线容错与防钓鱼 URL 校验）',async t=>{
+test('server 1.2.0 首次使用依赖诊断与手动检查升级（离线容错与防钓鱼 URL 校验）',async t=>{
   let updateMode='newer'
   let updateCalls=0
   const {apiGet,apiPost}=await startTestServer(t,{
@@ -439,10 +439,10 @@ test('server 1.1.0 首次使用依赖诊断与手动检查升级（离线容错�
     checkUpdateFn:async()=>{
       updateCalls++
       if(updateMode==='newer'){
-        return {tag_name:'v1.2.0',html_url:'https://github.com/Bniya-cn/AgentHub/releases/tag/v1.2.0',published_at:'2026-12-20T00:00:00Z',body:'修复若干问题并优化体验'}
+        return {tag_name:'v1.3.0',html_url:'https://github.com/Bniya-cn/AgentHub/releases/tag/v1.3.0',published_at:'2026-12-20T00:00:00Z',body:'修复若干问题并优化体验'}
       }
       if(updateMode==='same'){
-        return {tag_name:'v1.1.0',html_url:'https://github.com/Bniya-cn/AgentHub/releases/tag/v1.1.0',published_at:'2026-12-13T00:00:00Z',body:'当前版本'}
+        return {tag_name:'v1.2.0',html_url:'https://github.com/Bniya-cn/AgentHub/releases/tag/v1.2.0',published_at:'2026-12-13T00:00:00Z',body:'当前版本'}
       }
       if(updateMode==='phish'){
         return {tag_name:'v9.9.9',html_url:'https://evil.example/download.dmg',published_at:'2026-12-20T00:00:00Z',body:'bad'}
@@ -455,7 +455,7 @@ test('server 1.1.0 首次使用依赖诊断与手动检查升级（离线容错�
   const diagRes=await apiGet('/api/diagnostics')
   assert.equal(diagRes.status,200)
   const diag=await diagRes.json()
-  assert.equal(diag.version,'1.1.0')
+  assert.equal(diag.version,'1.2.0')
   assert.equal(diag.status,'needs_attention')
   assert.ok(Array.isArray(diag.items)&&diag.items.length>=4)
   assert.ok(diag.items.some(x=>x.id==='agents'&&x.status==='missing'))
@@ -470,9 +470,9 @@ test('server 1.1.0 首次使用依赖诊断与手动检查升级（离线容错�
   const up1=await (await apiPost('/api/action',{action:'checkUpdate',confirm:true})).json()
   assert.equal(up1.ok,true)
   assert.equal(up1.hasUpdate,true)
-  assert.equal(up1.currentVersion,'1.1.0')
-  assert.equal(up1.latestVersion,'1.2.0')
-  assert.equal(up1.releaseUrl,'https://github.com/Bniya-cn/AgentHub/releases/tag/v1.2.0')
+  assert.equal(up1.currentVersion,'1.2.0')
+  assert.equal(up1.latestVersion,'1.3.0')
+  assert.equal(up1.releaseUrl,'https://github.com/Bniya-cn/AgentHub/releases/tag/v1.3.0')
 
   // Up-to-date check.
   updateMode='same'
@@ -505,10 +505,10 @@ test('hub100.js 前端安全渲染、版本比较、成本耗时、teamEvents �
   assert.equal(uiValidateBranchName('branch.lock'),false)
 
   // Semver ordering.
-  assert.equal(compareSemver('1.1.1','1.1.0')>0,true)
-  assert.equal(compareSemver('1.1.0','1.1.0'),0)
-  assert.equal(compareSemver('0.9.5','1.1.0')<0,true)
-  assert.equal(compareSemver('1.1.0','1.1.0-beta.1')>0,true)
+  assert.equal(compareSemver('1.2.1','1.2.0')>0,true)
+  assert.equal(compareSemver('1.2.0','1.2.0'),0)
+  assert.equal(compareSemver('0.9.5','1.2.0')<0,true)
+  assert.equal(compareSemver('1.2.0','1.2.0-beta.1')>0,true)
 
   // HTML sandbox sanitizer strips scripts, event handlers, and javascript: links.
   const dirty='<html><body><h1 onclick="alert(1)">标题</h1><script>fetch("/api/state")</script><a href="javascript:alert(2)">点我</a><meta http-equiv="refresh" content="0;url=https://evil"></body></html>'
@@ -595,7 +595,7 @@ test('hub100.js 前端安全渲染、版本比较、成本耗时、teamEvents �
   assert.equal(extractBranchRecord({}),null)
 })
 
-test('1.1.0 前端接线、窄屏样式与双端打包配置回归检查',()=>{
+test('1.2.0 前端接线、窄屏样式与双端打包配置回归检查',()=>{
   const appSrc=readFileSync(new URL('./public/app.js',REPO_ROOT),'utf8')
   const htmlSrc=readFileSync(new URL('./public/index.html',REPO_ROOT),'utf8')
   const cssSrc=readFileSync(new URL('./public/style.css',REPO_ROOT),'utf8')
@@ -607,10 +607,10 @@ test('1.1.0 前端接线、窄屏样式与双端打包配置回归检查',()=>{
   const winCs=readFileSync(new URL('./windows/AgentHub.cs',REPO_ROOT),'utf8')
   const winCheck=readFileSync(new URL('./windows/check.mjs',REPO_ROOT),'utf8')
 
-  // Version 1.1.0 across UI, Info.plist, and Windows wrapper.
-  assert.ok(appSrc.includes('1.1.0'))
-  assert.ok(plistSrc.includes('<string>1.1.0</string>'))
-  assert.ok(winCs.includes('1.1.0'))
+  // Version 1.2.0 across UI, Info.plist, and Windows wrapper.
+  assert.ok(appSrc.includes('1.2.0'))
+  assert.ok(plistSrc.includes('<string>1.2.0</string>'))
+  assert.ok(winCs.includes('1.2.0'))
 
   // Frontend exposes explicit plugin execution, Artifact Center, version comparison, teamEvents, branch commit/rollback, diagnostics, and manual update check.
   assert.ok(appSrc.includes('执行插件'))
@@ -625,7 +625,7 @@ test('1.1.0 前端接线、窄屏样式与双端打包配置回归检查',()=>{
   assert.ok(appSrc.includes("import {")&&appSrc.includes("./hub100.js"))
   assert.ok(htmlSrc.includes('/vct-embed.js'))
 
-  // Narrow-screen responsiveness rules cover new 1.1.0 panels.
+  // Narrow-screen responsiveness rules cover new 1.2.0 panels.
   assert.ok(cssSrc.includes('.artifactGrid'))
   assert.ok(cssSrc.includes('.teamEventsCard'))
   assert.ok(cssSrc.includes('.taskMetrics'))
@@ -635,7 +635,7 @@ test('1.1.0 前端接线、窄屏样式与双端打包配置回归检查',()=>{
   assert.ok(serverSrc.includes("'/vct-embed.js',['vct-embed.js','text/javascript']"))
   assert.ok(serverSrc.includes("'/vct-embed.css',['vct-embed.css','text/css']"))
 
-  // Both macOS build.sh and Windows windows/build.py conditionally copy 1.1.0 optional backend modules and all frontend assets.
+  // Both macOS build.sh and Windows windows/build.py conditionally copy 1.2.0 optional backend modules and all frontend assets.
   for(const mod of ['framework.mjs','team.mjs','artifacts.mjs','artifact-*.mjs']){
     assert.ok(buildSh.includes(mod),'build.sh must copy optional '+mod)
     assert.ok(winPy.includes(mod),'windows/build.py must copy optional '+mod)
@@ -643,10 +643,10 @@ test('1.1.0 前端接线、窄屏样式与双端打包配置回归检查',()=>{
   assert.ok(winPy.includes("'hub100.js'"),'windows/build.py must package public/hub100.js')
   assert.match(winPy,/for name in \([^)]*'vct-embed\.js'[^)]*'vct-embed\.css'[^)]*\):/)
 
-  // Desktop wrappers support 1.1.0 diagnostics/update/download flows safely.
+  // Desktop wrappers support 1.2.0 diagnostics/update/download flows safely.
   assert.ok(swiftSrc.includes('检查更新')||swiftSrc.includes('依赖诊断'))
   assert.ok(swiftSrc.includes('Node.js'))
-  assert.ok(winCheck.includes('1.1.0'))
+  assert.ok(winCheck.includes('1.2.0'))
   assert.equal(validateArtifactFile('notes.md'),'notes.md')
   assert.throws(()=>validateArtifactFile('../escape.md'))
 })

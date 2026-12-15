@@ -1,15 +1,21 @@
-import {statSync} from 'node:fs'
+import {statSync,accessSync,constants} from 'node:fs'
 import {homedir} from 'node:os'
 import {join,win32} from 'node:path'
 import {execFileSync} from 'node:child_process'
 
 export const windows=process.platform==='win32'
 const system32=win32.join(process.env.SystemRoot||'C:\\Windows','System32')
-const isFile=path=>statSync(path,{throwIfNoEntry:false})?.isFile()===true
+function isFile(path){
+  try{
+    if(!statSync(path,{throwIfNoEntry:false})?.isFile())return false
+    if(!windows)accessSync(path,constants.X_OK)
+    return true
+  }catch{return false}
+}
 
 export function resolveWindows(name,env=process.env,home=homedir(),exists=isFile){
   const paths=[
-    win32.join(home,'.local','bin'),win32.join(home,'.grok','bin'),
+    win32.join(home,'.local','bin'),win32.join(home,'.grok','bin'),win32.join(home,'.volta','bin'),
     ...(env.Path||env.PATH||'').split(';').map(dir=>dir.trim().replace(/^"|"$/g,'')),
     env.APPDATA&&win32.join(env.APPDATA,'npm'),
     env.LOCALAPPDATA&&win32.join(env.LOCALAPPDATA,'pnpm')
@@ -27,7 +33,8 @@ export function executable(agent){
   const name=({cursor:'cursor-agent',antigravity:'agy'})[agent]||agent
   if(windows)return resolveWindows(name)
   const extra=[
-    join(homedir(),'.local','bin'),
+    join(homedir(),'.local','bin'),join(homedir(),'.grok','bin'),
+    join(homedir(),'.volta','bin'),join(homedir(),'.npm-global','bin'),
     ...(process.env.PATH||'').split(':'),
     join(process.execPath,'..'),
     '/opt/homebrew/bin',

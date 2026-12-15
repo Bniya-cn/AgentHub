@@ -1,6 +1,6 @@
 import {createServer} from 'node:http'
-import {readFileSync,statSync,lstatSync,accessSync,realpathSync,constants as fsConstants} from 'node:fs'
-import {homedir} from 'node:os'
+import {readFileSync,statSync,lstatSync,accessSync,realpathSync,mkdtempSync,rmSync,constants as fsConstants} from 'node:fs'
+import {homedir,tmpdir} from 'node:os'
 import {join,resolve,basename} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {randomUUID} from 'node:crypto'
@@ -8,10 +8,10 @@ import {catalog,readRef,folder} from './refs.mjs'
 import {inspectWorkspace} from './workspace.mjs'
 import {inspectEgo} from './ego.mjs'
 import {Hub} from './hub.mjs'
-import {availability,connections,readQuota} from './agents.mjs'
+import {availability,connections,readQuota,modelChoices,codexEfforts} from './agents.mjs'
 import {executable} from './platform.mjs'
 
-export const APP_VERSION='1.1.0'
+export const APP_VERSION='1.2.0'
 const RELEASES_URL='https://github.com/Bniya-cn/AgentHub/releases'
 const RELEASES_API='https://api.github.com/repos/Bniya-cn/AgentHub/releases/latest'
 
@@ -209,7 +209,9 @@ function collectDiagnostics({root,availabilityFn}){
   for(const m of memberDefs){
     const ok=Boolean(avail[m.id])
     if(ok)readyAgents++
-    memberMap[m.id]={ready:ok,label:m.label,cmd:m.cmd,connection:connections[m.id]||''}
+    const hint=ok?'':m.id==='claude'&&executable('claude')?'已找到 claude，请检查 DeepSeek 服务地址。':
+      '未找到 '+m.cmd+'，请安装命令行工具或检查 PATH，重启工作台后重新检测。'
+    memberMap[m.id]={ready:ok,label:m.label,cmd:m.cmd,connection:connections[m.id]||'',hint}
   }
 
   const items=[
@@ -243,10 +245,10 @@ function collectDiagnostics({root,availabilityFn}){
       required:true,
       status:readyAgents>0?'ok':'missing',
       detail:readyAgents>0
-        ?'已配置 '+readyAgents+' / 4 位成员（'+memberDefs.filter(m=>avail[m.id]).map(m=>m.label).join('、')+'）'
+        ?'发现 '+readyAgents+' / 4 位可测试成员。每次测试仅发送一条固定短消息，不附带项目内容，可能消耗少量额度。'
         :'未检测到已配置的成员 CLI，请至少安装并登录 1 位成员',
       hint:readyAgents>0
-        ?'如需补充成员，请在终端登录对应 CLI（codex / agy login / cursor-agent login --device-code / claude + DeepSeek）。'
+        ?''
         :'请先安装并登录任意一位 CLI（如 codex、agy、cursor-agent 或配置 DeepSeek 的 claude）。',
       members:memberMap
     },
@@ -280,7 +282,7 @@ function collectDiagnostics({root,availabilityFn}){
     missingCount:requiredIssues.length,
     agentCount:readyAgents,
     summary:status==='ready'
-      ?'核心依赖已就绪（已识别 '+readyAgents+' 位 AI 成员），可以开始协作。'
+      ?'已找到 '+readyAgents+' 位成员的本机工具。是否能收到回复，请按成员测试。'
       :'检测到 '+requiredIssues.length+' 项核心依赖待配置，请按指引处理后再使用对应功能。',
     items
   }
@@ -317,8 +319,39 @@ export function createApp(options={}){
   let origin='http://'+host
   let hub=options.hub||null
   let ownHub=!options.hub
+  const probes=new Map()
+  async function testConnection({id,agent,confirm}){
+    if(confirm!==true||!Object.hasOwn(modelChoices,agent))throw Error('请选择要测试的成员。')
+    hub.project(id)
+    if(!availabilityFn()[agent])throw Error('成员未配置，请重新检测本机依赖。')
+    if(probes.has(agent))throw Error('这位成员正在测试中。')
+    const choice=hub.effectiveModels(id)[agent]
+    const cwd=mkdtempSync(join(tmpdir(),'agenthub-connect-'))
+    const controller=new AbortController()
+    probes.set(agent,controller)
+    const timer=setTimeout(()=>controller.abort(),60000)
+    try{
+      const reply=await hub.runner({agent,choice,cwd,signal:controller.signal,prompt:'连接测试。请只回复 AgentHub OK，不执行其他操作。'})
+      if(!reply?.answer?.trim())throw Error('empty')
+      return {status:'ok',model:reply.modelReported?reply.model:undefined}
+    }catch(err){
+      const msg=String(err?.message||'')
+      const status=controller.signal.aborted?'timeout':
+        /quota|usage limit|额度|配额/i.test(msg)?'quota':
+        /未登录|not (signed|logged) in|login required|unauthenticated|unauthorized|invalid api key|\b401\b/i.test(msg)?'login':
+        /model.*(not found|invalid|unavailable|not supported|access|exist)|unsupported model|invalid model|模型不可用/i.test(msg)?'model':
+        /ENOTFOUND|ECONN|ETIMEDOUT|network|connect|fetch failed|timed out|超时|网络/i.test(msg)?'network':
+        /429|rate limit/i.test(msg)?'busy':'failed'
+      return {status}
+    }finally{
+      clearTimeout(timer)
+      probes.delete(agent)
+      hub.revision++
+      rmSync(cwd,{recursive:true,force:true})
+    }
+  }
 
-  // Optional 1.1.0 backend modules are loaded lazily so parallel sessions remain decoupled.
+  // Optional 1.2.0 backend modules are loaded lazily so parallel sessions remain decoupled.
   let artifactsLoaded=options.artifactsMod!==undefined
   let artifactsMod=options.artifactsMod!==undefined?options.artifactsMod:null
   let frameworkLoaded=false
@@ -422,6 +455,7 @@ export function createApp(options={}){
     const running=[...artifactJobs.values()].find(j=>j.projectId===id&&j.status==='running')
     if(running)throw Error('当前项目已有插件正在执行，请等待完成或先取消。')
 
+    const models=hub.effectiveModels?.(id)
     const mod=await ensureArtifactsMod()
     if(!mod||typeof mod.executeArtifact!=='function'){
       throw Error('成果执行模块（artifacts.mjs）尚未就绪，暂无法执行插件。')
@@ -449,7 +483,7 @@ export function createApp(options={}){
     artifactRev++
 
     Promise.resolve()
-      .then(()=>mod.executeArtifact({root,id,kind,prompt,agent,signal:controller.signal}))
+      .then(()=>mod.executeArtifact({root,id,kind,prompt,agent,models,signal:controller.signal}))
       .then(result=>{
         if(job.status!=='running'||controller.signal.aborted)return
         if(!result||typeof result!=='object'||typeof result.id!=='string'){
@@ -679,6 +713,7 @@ export function createApp(options={}){
           version:APP_VERSION,
           projects,
           project,
+          modelSettings:{choices:modelChoices,efforts:codexEfforts,global:hub.defaults?.get('global')||{},project:hub.defaults?.get(id)||{}},
           available:availabilityFn(),
           connections,
           grokReady,
@@ -697,8 +732,10 @@ export function createApp(options={}){
       const {action,id,task}=body
       if(action==='create')return json({id:hub.create(body.name,body.sample===true,body.code===true)})
       if(action==='send')return json({task:hub.submit(id,body)})
+      if(action==='testConnection')return json(await testConnection(body))
       if(action==='workspace')hub.link(id,body.dir)
       else if(action==='projectSettings')hub.updateSettings(id,{userMode:body.userMode,autoPlugins:body.autoPlugins})
+      else if(action==='modelSettings')hub.setModels(id,body.scope,body.models)
       else if(action==='workspaceCheck')return json({result:await hub.workspaceCheck(id,{kind:body.kind,confirm:body.confirm===true})})
       else if(action==='startPreview')return json({preview:await hub.startPreview(id,{target:body.target,task:body.task||null,confirm:body.confirm===true})})
       else if(action==='stopPreview')return json({preview:hub.stopPreview(id)})
@@ -725,6 +762,7 @@ export function createApp(options={}){
       else if(action==='cancelArtifact')return json({ok:true,job:cancelArtifactExecution(body)})
       else if(action==='checkUpdate')return json(await runManualUpdateCheck(body))
       else if(action==='teamSettings')hub.configure(id,body.teamConfig)
+      else if(action==='steer')hub.steer(id,task,body.run,body.text)
       else if(action==='answerQuestion')return json({ok:true,answer:hub.answerQuestion(id,task,body.questionId,body.answer)})
       else if(action==='stop')hub.stop(id,task)
       else if(action==='decide')hub.decide(id,task,body.decision)
@@ -767,6 +805,7 @@ export function createApp(options={}){
   }
 
   function close(){
+    for(const controller of probes.values())controller.abort()
     for(const ctrl of activeArtifactControllers.values()){
       try{ctrl.abort()}catch{}
     }

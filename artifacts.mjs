@@ -328,6 +328,7 @@ export async function executeArtifact({
   agent,
   signal,
   runner=runAgent,
+  models,
   availabilityFn=availability,
   resolveBin=executable,
   execTool=null,
@@ -373,6 +374,7 @@ export async function executeArtifact({
     // Reuse agents.mjs runAgent strictly in structured JSON read-only mode; never grant engineering or arbitrary command execution.
     reply=await runner({
       agent:chosenAgent,
+      choice:models?.[chosenAgent],
       prompt:modelPrompt,
       session:null,
       signal:effectiveSignal,

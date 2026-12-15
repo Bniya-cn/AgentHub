@@ -20,25 +20,34 @@
 
 *真实运行截图：四位成员一起核对报名截止时间。上方显示分工路线，右侧可以打开每一步的执行记录。本文截图来自 macOS 上的实际工作台，部分取自此前版本。*
 
-**当前版本 1.1.0** · [查看 1.1.0 图文更新](docs/releases/v1.1.0.md) · [历次更新](CHANGELOG.md)
+**当前版本 1.2.0** · [查看 1.2.0 图文更新](docs/releases/v1.2.0.md) · [历次更新](CHANGELOG.md)
 
 ## 安装
 
 | 平台 | 下载和启动 |
 | --- | --- |
-| macOS 14+ · Apple Silicon | 从 [Releases](https://github.com/Bniya-cn/AgentHub/releases/latest) 下载 macOS 压缩包，解压后打开 `AgentHub.app`。需要 Node.js 26，桌面版从 `/opt/homebrew/bin/node` 启动它。提供本地签名包，未经 Apple 公证。 |
+| macOS 14+ · Apple Silicon | 从 [Releases](https://github.com/Bniya-cn/AgentHub/releases/latest) 下载 macOS 压缩包，解压后打开 `AgentHub.app`。建议安装 Node.js 26，桌面版会检查 Homebrew、Volta、用户目录和启动环境中的 PATH。提供本地签名包，未经 Apple 公证。 |
 | Windows x64 · 预览版 | 下载 [Windows 压缩包](https://github.com/Bniya-cn/AgentHub/releases/latest/download/AgentHub-Windows-x64.zip)，完整解压后双击 `AgentHub.exe`。已包含 Node.js；需要 .NET Framework 4.8 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。遇到问题可运行 `Check.cmd`。 |
 
 Windows 包已交叉编译并检查文件，服务层在 macOS 上做过自检。Windows 原生窗口、账号和 CLI 尚未在 Windows 真机验证。两个平台都只需先配好一个成员即可开始。
 
 | 工作台成员 | 本机需要的命令 | 当前适配 |
 | --- | --- | --- |
-| Codex | `codex` | 工作群使用 `gpt-6.3-astra`，推理强度 high。生图要求当前 CLI 和账号支持内置图片工具。 |
-| Claude Code | `claude` | 此版针对 DeepSeek 适配，检查 `ANTHROPIC_BASE_URL` 或用户设置中的地址是否为 `https://api.deepseek.com`，调用 `deepseek-flash[1m]`。 |
+| Codex | `codex` | 工作群默认使用 `gpt-6.3-astra`，推理强度 high。生图要求当前 CLI 和账号支持内置图片工具。 |
+| Claude Code | `claude` | 此版针对 DeepSeek 适配，检查 `ANTHROPIC_BASE_URL` 或用户设置中的地址是否为 `https://api.deepseek.com`，默认调用 `deepseek-flash[1m]`。 |
 | Cursor | `cursor-agent` | 按 Grok Build 统一 CLI 的流式事件接入，不会直接操控编辑器窗口。 |
-| Antigravity | `agy` | 工作群使用 `gemini-4-neon-high`；工程改动与自主开发使用 `gemini-4-neon-xhigh`。 |
+| Antigravity | `agy` | 工作群默认使用 `gemini-4-neon-high`；工程改动与自主开发使用 `gemini-4-neon-xhigh`。 |
 
 先在终端确认对应命令可以登录和回答。macOS 优先检查 `~/.local/bin`，再查 PATH；Windows 支持用户目录和 PATH 中的原生命令、npm 命令入口。模型名和参数见 [agents.mjs](agents.mjs)。安装 CLI 不代表账号有对应模型或额度。
+
+### 新设备怎么连上成员
+
+1. 安装并登录至少一个成员的命令行工具。只有桌面图标时，工作台可能找不到对应命令。打开「依赖诊断与升级」，点「重新检测」查看本机安装情况。
+2. 在成员旁点「测试连接」。工作台按当前项目的私聊模型发出固定短消息，不附带项目或历史对话，可能消耗少量额度。看到「上次测试收到回复」才表示该次请求成功，不能据此推断其他模型、工作群或生图权限。
+3. 找不到命令时，macOS 可用 `command -v codex`、Windows 可用 `where.exe codex` 检查位置，其他成员替换命令名即可。确认工具在启动环境的 PATH 中，完全退出工作台后重开。若只有终端看得到，先在同一终端启动源码版排查。
+4. 登录失败时按提示在本机登录；额度不足或模型不可用时，换一个有权限的默认模型或成员。网络失败可稍后点「重新测试」。只有一位可用时可以先私聊；需要独立复核的任务仍要有合格队友。
+
+![本机检测到四个工具，只有 Codex 已做过本次真实回复测试](docs/images/v120-diag-120.png)
 
 ## 先跑一次协作
 
@@ -92,6 +101,19 @@ Windows 包已交叉编译并检查文件，服务层在 macOS 上做过自检�
 ![书屋报名卡实测：Antigravity 额度不足，Cursor 接手标题并与 Codex 互评](docs/images/assist-team.png)
 
 这次实测中，Cursor 发现初稿第二个按钮和 DeepSeek 交付的文案不同，Codex 在合稿中改回了「占个名额」。工程任务另有独立复核要求：参与改写的成员不能给自己审批，写回仍需要你确认。
+
+### 默认模型、插话与共享成果
+
+![为当前项目选择各成员的默认模型](docs/images/v120-models-final.png)
+
+**切换默认模型**：左侧打开「默认模型」，或点击桌面私聊顶部的模型名称。在「全局默认」中为四位成员分别选择模型；只想调整某个项目时，切到「仅此项目」，未指定的成员继续跟随全局。Codex 选定型号后可调思考强度，Antigravity 的强度包含在型号中。选择「恢复原设置」或「全部跟随全局」后点「保存设置」可撤销覆盖。
+
+新发起的私聊、工作群、工程任务和创作插件使用保存的设置；排队、运行和等待回答中的任务保留原选择。私聊换型号会新建底层会话，带上同一私聊最近最多 8 轮、总计最多 14,000 字符的背景，原始聊天记录保留。菜单为预设型号，账号是否有权使用由本机客户端决定。执行记录区分指定模型和客户端实际报告的型号。
+
+1. 在「项目分工」选择成员并发送工作群任务。进行中点「插话」，选中一位正在工作的成员，输入补充要求。工作台只取消并重新发起该次调用，其他成员继续工作。原话、插话和调整记录都留在同一个任务中。已经结束的步骤不能被改写。
+2. 被分配任务的成员可在交付前发起一次求助。对方的答复会送回原成员，并随成果一起进入复核与汇总。DeepSeek 只执行，不能被挑选为建议人或复核人。
+3. 在「项目工具 → 共享成果」搜索当前项目群的交付、草稿、代码、测试报告、网页或生成图片，也可选择成果中心的小型文本文件。点「引用」后可继续选其他项，点「完成」，在下一条消息中说明要做什么。仅明确选择的引用会进入该条消息，原图仅传给 Codex。每次最多 6 项，单项文字上限 64 KiB，总计 96 KiB。
+4. 「按需分工」参考本项目的成功记录、耗时、已报告费用、能力偏好和可用状态，提示推荐理由。没有费用报告时不会把未知费用当作零。额度与登录状态来自本机 CLI 的反馈，不表示账户余额。
 
 ## 点选预览
 

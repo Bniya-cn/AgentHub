@@ -58,6 +58,33 @@ function checked(kind,name,body){
  return {kind,name,body,hash:createHash('sha256').update(body).digest('hex')}
 }
 export function readRef(project,kind,name,{root,skills=skillsHome}){
+ if(kind==='result'&&typeof name==='string'){
+   const [taskId,type,key,...rest]=name.split('/')
+   const t=project.tasks.find(item=>item.id===taskId&&item.room==='group')
+   if(!t||rest.length)throw Error('该成果不在当前项目群。')
+   const result=(label,body)=>({...checked(kind,name,body),label})
+   if(type==='run'){
+     const r=t.runs.find(item=>item.id===key&&item.status==='done'&&!item.question&&!item.helpRequest)
+     if(r)return result(r.agent+' · '+r.role,r.answer)
+   }
+   if(type==='web'&&t.browse?.status==='done')return result(t.browse.title||'网页摘录',t.browse.url+'\n'+t.browse.text)
+   if(type==='tests'&&t.autonomous?.lastTest){
+     const test=t.autonomous.lastTest
+     return result('测试报告',[test.summary,test.output].filter(Boolean).join('\n'))
+   }
+   if(type==='file'&&/^\d+$/.test(key)){
+     const change=t.autonomous?.changes?.[Number(key)]
+     if(change)return result(change.path,change.after)
+   }
+   if(type==='draft'&&t.draft)return result(t.engineering?'工程草稿':project.file,t.draft)
+   if(type==='picture'&&t.picture&&t.status==='done'&&/^[a-f0-9-]{36}$/.test(t.id)){
+     const path=join(root,project.id,'images',t.id+'.png')
+     if(!lstatSync(path,{throwIfNoEntry:false})?.isFile())throw Error('找不到本次生成的图片。')
+     const digest=createHash('sha256').update(readFileSync(path)).digest('hex')
+     return {...result('生成图片',t.runs.at(-1)?.answer||t.text),hash:digest,imageTask:t.id}
+   }
+   throw Error('该成果暂不可引用。')
+ }
  if(kind==='document'&&name===project.file)return checked(kind,name,project.versions.at(-1).content)
  const skill=kind==='skill'
  if(!(skill?validSkill(name):kind==='file'&&safePath(name)))throw Error('引用无效或不在允许范围。')
