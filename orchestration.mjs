@@ -348,7 +348,7 @@ export function validateOrchestrationPlan(rawPlan,{
     const domain=classifyTaskDomain(d.scope,d.files)
     let agent=d.agent
     let reason=''
-    const isExplicitValid=Object.hasOwn(AGENT_ROLES,agent)&&available[agent]&&!usedAgents.has(agent)
+    const isExplicitValid=Object.hasOwn(AGENT_ROLES,agent)&&available[agent]&&!usedAgents.has(agent)&&agent!==reservedReviewer
     const rankedPreferred=rankAgents({
       available,
       exclude:new Set([...usedAgents,...(reservedReviewer?[reservedReviewer]:[])]),

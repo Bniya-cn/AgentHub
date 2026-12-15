@@ -174,7 +174,7 @@ test('可视化端到端闭环：无单测静态站点规划、多成员交换�
       reviewerCalls++
       reviewerSawOpinionsAndEvidence=
         o.prompt.includes('OPINION_AGY')&&
-        o.prompt.includes('OPINION_CLAUDE')&&
+        !o.prompt.includes('OPINION_CLAUDE')&&
         o.prompt.includes('OPINION_CURSOR')&&
         o.prompt.includes('热拿铁')&&
         o.prompt.includes('visual-pass.png')
@@ -185,7 +185,7 @@ test('可视化端到端闭环：无单测静态站点规划、多成员交换�
       maxConcurrentImpl=Math.max(maxConcurrentImpl,inFlightImpl)
       await sleep(50)
       inFlightImpl--
-      if(o.prompt.includes('OPINION_AGY')&&o.prompt.includes('OPINION_CLAUDE')&&o.prompt.includes('OPINION_CURSOR')){
+      if(o.prompt.includes('OPINION_AGY')&&!o.prompt.includes('OPINION_CLAUDE')&&o.prompt.includes('OPINION_CURSOR')){
         workerSawOpinions=true
       }
       if(o.agent==='antigravity'){
@@ -294,7 +294,7 @@ test('可视化端到端闭环：无单测静态站点规划、多成员交换�
   assert.equal(observedAssertionsSnapshots[0],observedAssertionsSnapshots[1])
   assert.equal(ready.visual.assertions.length,4)
   assert.equal(ready.visual.plan.workers.length,2)
-  assert.equal(ready.visual.opinions.length,3)
+  assert.equal(ready.visual.opinions.length,2)
   assert.equal(ready.autonomous.sharedLedger.length,2)
   assert.equal(ready.autonomous.sharedLedger[0].outcome,'failed-page')
   assert.equal(ready.autonomous.sharedLedger[1].outcome,'approved')

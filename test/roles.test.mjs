@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {Hub} from '../hub.mjs'
 
-const config={lead:'claude',strategy:'auto',seats:[{agent:'claude',focus:'产品策划'},{agent:'codex',focus:'视觉设计'},{agent:'cursor',focus:'文案'}]}
+const config={lead:'cursor',strategy:'auto',seats:[{agent:'cursor',focus:'产品策划'},{agent:'codex',focus:'视觉设计'},{agent:'claude',focus:'文案'}]}
 const tick=()=>new Promise(r=>setImmediate(r))
 function setup(t,runner){
  const dir=mkdtempSync(join(tmpdir(),'teams-'))
@@ -21,19 +21,19 @@ test('项目分工重启保留，主持人只派给启用的成员，临时覆�
  })
  x.hub.configure(x.id,config)
  x.reopen()
- const msg={key:'r1',text:'优化报名页',mode:'team',room:'group',lead:'claude'}
+ const msg={key:'r1',text:'优化报名页',mode:'team',room:'group',lead:'cursor'}
  x.hub.submit(x.id,msg)
  await tick()
- assert.deepEqual(calls.map(c=>c.agent),['claude','codex','claude'])
+ assert.deepEqual(calls.map(c=>c.agent),['cursor','codex','cursor','codex','cursor'])
  assert.match(calls[1].prompt,/给出两种配色/)
  assert.match(calls[1].prompt,/视觉设计/)
- assert.equal(calls[2].session,x.hub.get(x.id).tasks[0].runs[0].session)
+ assert.equal(calls.at(-1).session,x.hub.get(x.id).tasks[0].runs[0].session)
  const one={lead:'cursor',seats:[{agent:'cursor',focus:'校对'}],strategy:'all'}
  x.hub.submit(x.id,{...msg,key:'r2',lead:'cursor',teamConfig:one})
  await tick()
- assert.equal(calls.length,4)
+ assert.equal(calls.length,6)
  assert.equal(calls.at(-1).agent,'cursor')
- assert.equal(x.hub.get(x.id).teamConfig.lead,'claude')
+ assert.equal(x.hub.get(x.id).teamConfig.lead,'cursor')
  assert.throws(()=>x.hub.configure(x.id,{...one,lead:'codex'}))
 })
 test('未确认不调用生图；只返回文案时不能标记为成功',async t=>{

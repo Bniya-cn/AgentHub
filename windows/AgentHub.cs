@@ -12,9 +12,9 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("AgentHub")]
 [assembly: AssemblyProduct("AgentHub")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
 
 internal sealed class AgentHub : Form
 {

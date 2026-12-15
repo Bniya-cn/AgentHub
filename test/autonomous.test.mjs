@@ -51,7 +51,7 @@ function makeRepo(t,runner){
     room:'group',
     mode:'autonomous',
     lead:opts.lead||'antigravity',
-    peer:opts.peer||'claude',
+    peer:opts.peer||'cursor',
     text:opts.text||'修复 add 为加法并新增 src/util.mjs，让 format 输出 total: N',
     refs:opts.refs||[],
     parent:opts.parent||null,
@@ -67,6 +67,29 @@ function makeRepo(t,runner){
   }
 }
 
+test('开发成员连接中断后由其他成员接手本阶段，保留已读文件和独立复核',async t=>{
+  const calls=[]
+  const x=makeRepo(t,async o=>{
+    calls.push(o.agent)
+    if(o.prompt.includes('【阶段：探索】'))return {answer:'已定位',data:{read:['src/math.mjs','src/format.mjs']}}
+    if(o.agent==='antigravity')throw Error('成员连接中断')
+    if(o.agent==='cursor')return {answer:'通过',data:{verdict:'approve'}}
+    assert.match(o.prompt,/成员连接中断/)
+    assert.match(o.prompt,/a - b/)
+    return {answer:'已接手',data:{changes:[
+      {path:'src/math.mjs',content:origMath.replace('a - b','a + b')},
+      {path:'src/format.mjs',content:fixedFormat}
+    ]}}
+  })
+  x.hub.availabilityFn=()=>({antigravity:true,claude:true,cursor:true,codex:false})
+  const tid=x.send()
+  const task=await waitTask(()=>x.task(tid))
+  assert.equal(task.status,'approval',task.error)
+  assert.deepEqual(calls,['antigravity','antigravity','claude','cursor'])
+  assert.equal(task.autonomous.lastTest.pass,2)
+  assert.equal(x.read('src/math.mjs'),origMath)
+})
+
 test('自主开发端到端：探索、多文件修改与新建、真实隔离测试、复核、重启审批写回与整批撤回',async t=>{
   const calls=[]
   const x=makeRepo(t,async o=>{
@@ -74,7 +97,7 @@ test('自主开发端到端：探索、多文件修改与新建、真实隔离�
     if(o.prompt.includes('【阶段：探索】')){
       return {answer:'先查看 math 与 format 源码',data:{answer:'先查看 math 与 format 源码',read:['src/math.mjs','src/format.mjs'],more:false}}
     }
-    if(o.agent==='claude'){
+    if(o.agent==='cursor'){
       assert.ok(o.prompt.includes('src/util.mjs'))
       assert.ok(o.prompt.includes('total: '))
       assert.ok(o.prompt.includes('通过 2 / 2'))
@@ -134,10 +157,15 @@ test('自主开发端到端：探索、多文件修改与新建、真实隔离�
 test('真实测试失败回喂日志并自动返工最多2次；超限、篡改基准测试、空跑与混合空跑均禁止复核或通过',async t=>{
   let leadImpl=0,peerCalls=0,sawFailLog=false,sawPrevDiffOnFail=false,sawPeerFeedback=false,sawPrevDiffOnReject=false
   const x=makeRepo(t,async o=>{
+    if(o.prompt.includes('根据本轮失败证据')){
+      assert.equal(o.agent,'codex')
+      assert.match(o.prompt,/a \+ b \+ 1/)
+      return {answer:'检查加法多出的常量和 total 格式'}
+    }
     if(o.prompt.includes('【阶段：探索】')){
       return {answer:'读取源码',data:{answer:'读取源码',read:['src/math.mjs','src/format.mjs']}}
     }
-    if(o.agent==='claude'){
+    if(o.agent==='cursor'){
       peerCalls++
       return peerCalls===1
         ?{answer:'请给 util.mjs 加一句导出注释',data:{answer:'请给 util.mjs 加一句导出注释',verdict:'reject'}}
@@ -148,7 +176,7 @@ test('真实测试失败回喂日志并自动返工最多2次；超限、篡改�
       return {answer:'首次尝试',data:{answer:'首次尝试',changes:[{path:'src/math.mjs',content:'export const add = (a, b) => a + b + 1;\n'}]}}
     }
     if(leadImpl===2){
-      sawFailLog=/AssertionError|not ok|测试未通过/.test(o.prompt)
+      sawFailLog=/AssertionError|not ok|测试未通过/.test(o.prompt)&&o.prompt.includes('检查加法多出的常量')
       sawPrevDiffOnFail=o.prompt.includes('上一版实际候选差异')&&o.prompt.includes('a + b + 1')
       return {answer:'修复加法和格式',data:{answer:'修复加法和格式',changes:[
         {path:'src/util.mjs',content:fixedUtil},
@@ -164,6 +192,7 @@ test('真实测试失败回喂日志并自动返工最多2次；超限、篡改�
       {path:'src/format.mjs',content:fixedFormat}
     ]}}
   })
+  x.hub.availabilityFn=()=>({antigravity:true,cursor:true,codex:true,claude:true})
   const tPass=x.send({key:'rework-ok'})
   const res=await waitTask(()=>x.task(tPass))
   assert.equal(res.status,'approval')
@@ -194,7 +223,7 @@ test('真实测试失败回喂日志并自动返工最多2次；超限、篡改�
   // Empty test files (alone or mixed with real tests) must fail before peer review.
   let peerCalledOnEmpty=false
   const x3=makeRepo(t,async o=>{
-    if(o.agent==='claude'){peerCalledOnEmpty=true;return {answer:'不应进入复核',data:{answer:'不应进入复核',verdict:'approve'}}}
+    if(o.agent==='cursor'){peerCalledOnEmpty=true;return {answer:'不应进入复核',data:{answer:'不应进入复核',verdict:'approve'}}}
     if(o.prompt.includes('【阶段：探索】'))return {answer:'探索',data:{answer:'探索',read:['src/math.mjs','src/format.mjs']}}
     return {answer:'改文件',data:{answer:'改文件',changes:[
       {path:'src/util.mjs',content:fixedUtil},
@@ -276,7 +305,7 @@ test('慢测试',()=>new Promise(r=>setTimeout(r,10000)))
 test('整批冲突、基准测试变更拒批、并发编辑防覆盖、保留原有空目录撤回与停止重启保护',async t=>{
   const x=makeRepo(t,async o=>{
     if(o.prompt.includes('【阶段：探索】'))return {answer:'探索',data:{answer:'探索',read:['src/math.mjs','src/format.mjs']}}
-    if(o.agent==='claude')return {answer:'通过',data:{answer:'通过',verdict:'approve'}}
+    if(o.agent==='cursor')return {answer:'通过',data:{answer:'通过',verdict:'approve'}}
     return {answer:'完成',data:{answer:'完成',changes:[
       {path:'src/math.mjs',content:fixedMath},
       {path:'src/format.mjs',content:fixedFormat},
@@ -352,7 +381,7 @@ test('整批冲突、基准测试变更拒批、并发编辑防覆盖、保留�
   let reworkTurns=0
   const xConc=makeRepo(t,async o=>{
     if(o.prompt.includes('【阶段：探索】'))return {answer:'探索',data:{answer:'探索',read:['src/math.mjs','src/format.mjs']}}
-    if(o.agent==='claude')return {answer:'通过',data:{answer:'通过',verdict:'approve'}}
+    if(o.agent==='cursor')return {answer:'通过',data:{answer:'通过',verdict:'approve'}}
     reworkTurns++
     if(reworkTurns===1){
       // Simulate user editing src/math.mjs concurrently in the live workspace during attempt 1.
@@ -466,13 +495,13 @@ test('边界说明已更新',()=>{assert.equal(showBoundaryNote(),'updated note'
       leakedBodyInExplore=o.prompt.includes('old note')
       return {answer:'定位到 src/lateModule.mjs',data:{answer:'定位到 src/lateModule.mjs',read:['src/lateModule.mjs'],more:false}}
     }
-    if(o.agent==='claude')return {answer:'测试通过',data:{answer:'测试通过',verdict:'approve'}}
+    if(o.agent==='cursor')return {answer:'测试通过',data:{answer:'测试通过',verdict:'approve'}}
     return {answer:'更新说明',data:{answer:'更新说明',changes:[{path:'src/lateModule.mjs',content:afterLate}]}}
   })
   const id=hub.list()[0].id
   hub.link(id,dir)
   const tid=hub.submit(id,{
-    key:'late-rank',room:'group',mode:'autonomous',lead:'antigravity',peer:'claude',
+    key:'late-rank',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
     text:'调整 showBoundaryNote 说明',confirmTest:true,
     testSuite:{runner:'node-test',files:['test/late.test.mjs']}
   })

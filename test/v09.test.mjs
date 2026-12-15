@@ -196,7 +196,7 @@ process.on('SIGTERM',()=>{s.close();process.exit(0)})
     if(o.prompt.includes('【阶段：探索】')){
       return {answer:'已定位目标文件。',data:{answer:'已定位目标文件。',read:[],more:false}}
     }
-    if(o.agent==='claude'){
+    if(o.agent==='cursor'){
       reviewerCalls++
       reviewSawEvidence=o.prompt.includes('28→30→32→30→28')&&o.prompt.includes('Antigravity')&&o.prompt.includes('Codex')
       return {answer:'双人改动边界清晰，Vitest 与双框架页面验收均通过。',data:{answer:'双人改动边界清晰，Vitest 与双框架页面验收均通过。',verdict:'approve'}}
@@ -285,7 +285,7 @@ process.on('SIGTERM',()=>{s.close();process.exit(0)})
     ]}
   }),/复核成员/)
   assert.throws(()=>hub.submit(id,{
-    key:'bad-overlap',room:'group',mode:'autonomous',lead:'antigravity',peer:'claude',
+    key:'bad-overlap',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
     text:'并行测试',confirmTest:true,
     testSuite:{runner:'pnpm-vitest',files:[],checks:{build:false,typecheck:false}},
     parallelDev:{enabled:true,workers:[
@@ -296,7 +296,7 @@ process.on('SIGTERM',()=>{s.close();process.exit(0)})
 
   // Run full end-to-end parallel dev + Vitest + Ego failure rework + Ego pass + 3rd reviewer approval.
   const tid=hub.submit(id,{
-    key:'parallel-e2e',room:'group',mode:'autonomous',lead:'antigravity',peer:'claude',
+    key:'parallel-e2e',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
     text:'升级调优面板快捷字号并确保步长为 2',
     confirmTest:true,
     testSuite:{runner:'pnpm-vitest',files:[],checks:{build:false,typecheck:false}},
@@ -344,7 +344,7 @@ test('并行越界拦截、失败轮保留候选并支持后续返工恢复',asy
   const hub=new Hub(join(root,'data'),async o=>{
     calls.push(o)
     if(o.prompt.includes('【阶段：探索】'))return {answer:'定位完成',data:{answer:'定位完成',read:[],more:false}}
-    if(o.agent==='claude'){
+    if(o.agent==='cursor'){
       if(failPhase)return {answer:'请把步长再调成 3 后再交回。',data:{answer:'请把步长再调成 3 后再交回。',verdict:'reject'}}
       return {answer:'已确认修正完成。',data:{answer:'已确认修正完成。',verdict:'approve'}}
     }
@@ -377,7 +377,7 @@ test('并行越界拦截、失败轮保留候选并支持后续返工恢复',asy
   hub.link(id,repo)
 
   const tFail=hub.submit(id,{
-    key:'fail-preserve',room:'group',mode:'autonomous',lead:'antigravity',peer:'claude',
+    key:'fail-preserve',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
     text:'并行改两文件但复核持续打回',confirmTest:true,
     testSuite:{runner:'pnpm-vitest',files:[],checks:{build:false,typecheck:false}},
     parallelDev:{enabled:true,workers:[
@@ -395,7 +395,7 @@ test('并行越界拦截、失败轮保留候选并支持后续返工恢复',asy
   failPhase=false
   const beforeRecover=calls.length
   const tRec=hub.submit(id,{
-    key:'recover-from-fail',room:'group',mode:'autonomous',lead:'antigravity',peer:'claude',
+    key:'recover-from-fail',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
     parent:tFail,text:'请按复核意见把步长改为 3 并保留其他改动',confirmTest:true,
     testSuite:{runner:'pnpm-vitest',files:[],checks:{build:false,typecheck:false}}
   })

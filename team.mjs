@@ -175,7 +175,7 @@ export function rankAgents({available={},exclude=new Set(),domain='code',role='w
   const effectiveStats=stats||computeAgentStats([],connections)
   const scored=[]
   for(const a of TEAM_AGENTS){
-    if(available[a]!==true||ex.has(a))continue
+    if(available[a]!==true||ex.has(a)||(a==='claude'&&role!=='worker'))continue
     const item=scoreAgent({agent:a,domain,role,stats:effectiveStats})
     if(item)scored.push(item)
   }
@@ -205,6 +205,7 @@ export function selectFailoverAgent({
 }={}){
   const blocked=new Set(exclude instanceof Set?exclude:Array.isArray(exclude)?exclude:[])
   if(failedAgent)blocked.add(failedAgent)
+  if(!['worker','lead'].includes(role))blocked.add('claude')
   for(const a of exhausted instanceof Set?exhausted:[])blocked.add(a)
   if(role==='reviewer'){
     // Independent reviewer MUST NEVER share identity with any agent that participated in writing.
@@ -226,12 +227,12 @@ export function selectFailoverAgent({
   return healthy||ranked[0]||null
 }
 
-export function buildFailoverContext({failedAgent,nextAgent,stage,reason='',summary='',extra=''}={}){
+export function buildFailoverContext({failedAgent,nextAgent,stage,reason='',summary='',extra='',quota=true}={}){
   const fromName=AGENT_NAMES[failedAgent]||failedAgent||'原成员'
   const toName=AGENT_NAMES[nextAgent]||nextAgent||'接手成员'
   return [
-    '【上下文接力 · 额度自动切换】',
-    '原成员 '+fromName+' 在「'+(stage||'当前')+'」阶段因额度受限中断（'+cleanText(reason||'额度不足',180)+'），现由你（'+toName+'）自动接手并完整保留既有上下文。',
+    quota?'【上下文接力 · 额度自动切换】':'【上下文接力 · 故障补位】',
+    '原成员 '+fromName+' 在「'+(stage||'当前')+'」阶段中断（'+cleanText(reason||'执行异常',180)+'），现由你（'+toName+'）自动接手并完整保留既有上下文。',
     summary?'此前阶段进展摘要：'+cleanText(summary,800):'',
     extra?cleanText(extra,1200):'',
     '请直接承接上方全部已读源码、讨论共识与进度继续完成本阶段，不要重复询问已有背景。'

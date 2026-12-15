@@ -11,7 +11,7 @@ import {Hub} from './hub.mjs'
 import {availability,connections,readQuota} from './agents.mjs'
 import {executable} from './platform.mjs'
 
-export const APP_VERSION='1.0.0'
+export const APP_VERSION='1.1.0'
 const RELEASES_URL='https://github.com/Bniya-cn/AgentHub/releases'
 const RELEASES_API='https://api.github.com/repos/Bniya-cn/AgentHub/releases/latest'
 
@@ -318,7 +318,7 @@ export function createApp(options={}){
   let hub=options.hub||null
   let ownHub=!options.hub
 
-  // Optional 1.0.0 backend modules are loaded lazily so parallel sessions remain decoupled.
+  // Optional 1.1.0 backend modules are loaded lazily so parallel sessions remain decoupled.
   let artifactsLoaded=options.artifactsMod!==undefined
   let artifactsMod=options.artifactsMod!==undefined?options.artifactsMod:null
   let frameworkLoaded=false
@@ -725,6 +725,7 @@ export function createApp(options={}){
       else if(action==='cancelArtifact')return json({ok:true,job:cancelArtifactExecution(body)})
       else if(action==='checkUpdate')return json(await runManualUpdateCheck(body))
       else if(action==='teamSettings')hub.configure(id,body.teamConfig)
+      else if(action==='answerQuestion')return json({ok:true,answer:hub.answerQuestion(id,task,body.questionId,body.answer)})
       else if(action==='stop')hub.stop(id,task)
       else if(action==='decide')hub.decide(id,task,body.decision)
       else if(action==='restore')hub.restore(id,body.source,body.version)

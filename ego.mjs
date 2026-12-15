@@ -10,6 +10,14 @@ const SAFE_SHOT_RE=/^[a-z0-9._-]+\.png$/i
 const PNG_MAGIC='89504e470d0a1a0a'
 const EGO_TASK_MARK='__AGH_EGO_TASK__'
 const EGO_RESULT_MARK='__AGH_EGO__'
+const EXPLICIT_HTTP_URL_RE=/^https?:\/\/[^/?#\\\s]/i
+const CONTROL_OR_SPACE_RE=/[\x00-\x1f\x7f\s]/
+const BROWSER_ERROR_URL_RE=/^(?:chrome-error:|about:neterror|edge-error:|chrome:\/\/network-error)/i
+const BLANK_URL_RE=/^(?:about:blank|about:srcdoc)$/i
+const CHROMIUM_ERR_CODE_RE=/\b(?:ERR_[A-Z0-9_]{3,}|DNS_PROBE_[A-Z0-9_]{3,}|HTTP ERROR [45]\d{2})\b/
+const CHROMIUM_ERROR_PHRASE_RE=/(?:this site can['’]t be reached|this page isn['’]t working|your connection is not private|this site can['’]t provide a secure connection|webpage not available|无法访问此网站|该网页无法正常运作|您的连接不是私密连接|未连接到互联网|无法建立安全连接|此网站无法提供安全连接)/i
+const CHROMIUM_ERROR_TITLE_RE=/^(?:privacy error|site can['’]t be reached|this page isn['’]t working|problem loading page|server not found|隐私设置错误|无法访问此网站|页面无法正常运作|找不到服务器)$/i
+const BROWSE_MAX_TEXT=3200
 
 export function inspectEgo({resolveBin=null}={}){
   const path=typeof resolveBin==='function'?resolveBin():(executable('ego-browser')||'')
@@ -189,7 +197,7 @@ function execEgoNodejs({egoPath,script,signal,timeoutMs=60000}){
     let stdout='',stderr='',timedOut=false,cancelled=false,done=false
     const MAX_BUF=262144
     const onAbort=()=>{cancelled=true;stopProcess(child)}
-    const timer=setTimeout(()=>{timedOut=true;stopProcess(child)},Math.min(120000,Math.max(2000,timeoutMs)))
+    const timer=setTimeout(()=>{timedOut=true;stopProcess(child)},Math.min(120000,Math.max(200,timeoutMs)))
     signal?.addEventListener('abort',onAbort,{once:true})
     child.stdin.on('error',()=>{})
     child.stdout.setEncoding('utf8')
@@ -219,6 +227,10 @@ function isValidEgoResult(v){
   if(v.preset!==undefined&&typeof v.preset!=='string')return false
   if(v.error!==undefined&&typeof v.error!=='string')return false
   if(v.title!==undefined&&typeof v.title!=='string')return false
+  if(v.url!==undefined&&typeof v.url!=='string')return false
+  if(v.text!==undefined&&typeof v.text!=='string')return false
+  if(v.httpStatus!==undefined&&(typeof v.httpStatus!=='number'||!Number.isFinite(v.httpStatus)))return false
+  if(v.hasErrorDom!==undefined&&typeof v.hasErrorDom!=='boolean')return false
   if(v.textLength!==undefined&&(typeof v.textLength!=='number'||!Number.isFinite(v.textLength)))return false
   if(v.observed!==undefined&&!isPlainObject(v.observed))return false
   if(v.checks!==undefined&&!Array.isArray(v.checks))return false
@@ -459,4 +471,308 @@ export async function runPageVerification({
     ?'Ego 自动页面验收通过（'+results.map(r=>(r.target==='vue'?'Vue':'React')+(r.observed?.initial?(' '+r.observed.initial+'→'+r.observed.afterUp1+'→'+r.observed.afterUp2+'→'+r.observed.afterDown+'→'+r.observed.afterReset):'')).join('，')+'）'
     :'Ego 自动页面验收未通过（'+passed+' / '+results.length+' 通过）：'+failedItems.map(r=>(r.target==='vue'?'Vue':'React')+'：'+(r.error||'断言失败')).join('；')
   return {ok,preset,expectedStep:step,durationMs:Date.now()-start,summary,results}
+}
+
+// Safely serialize data literals into generated JS so user URLs can never inject code.
+function safeJsonLiteral(value){
+  return JSON.stringify(value)
+    .replace(/\u2028/g,'\\u2028')
+    .replace(/\u2029/g,'\\u2029')
+    .replace(/</g,'\\u003c')
+}
+
+// Validate explicit http(s) URLs and reject userinfo, control chars, local paths, and unsafe schemes.
+export function validateBrowseUrl(rawUrl){
+  if(typeof rawUrl!=='string')throw Error('请提供有效的 http:// 或 https:// 网址。')
+  const trimmed=rawUrl.trim()
+  if(!trimmed||trimmed.length>2048)throw Error('请提供有效的 http:// 或 https:// 网址。')
+  if(CONTROL_OR_SPACE_RE.test(trimmed))throw Error('网址包含非法空白或控制字符。')
+  if(!EXPLICIT_HTTP_URL_RE.test(trimmed))throw Error('仅允许显式 http:// 或 https:// 网址，拒绝本地文件及其他协议。')
+  const afterScheme=trimmed.slice(trimmed.indexOf('://')+3)
+  const authority=afterScheme.split(/[/?#]/,1)[0]
+  if(!authority||authority.includes('@')||authority.includes('\\')){
+    throw Error('网址禁止包含账号密码信息（userinfo）或非法主机格式。')
+  }
+  let parsed
+  try{
+    parsed=new URL(trimmed)
+  }catch{
+    throw Error('网址格式无效，请检查后重试。')
+  }
+  if(parsed.protocol!=='http:'&&parsed.protocol!=='https:'){
+    throw Error('仅允许 http:// 或 https:// 网址。')
+  }
+  if(parsed.username||parsed.password){
+    throw Error('网址禁止包含账号密码信息（userinfo）。')
+  }
+  if(!parsed.hostname){
+    throw Error('网址缺少有效主机名。')
+  }
+  return parsed.href
+}
+
+// Detect browser error pages, blank documents, HTTP errors, and non-http(s) redirects.
+function detectBrowserErrorPage({url='',title='',text='',hasErrorDom=false,httpStatus=0}){
+  const u=String(url||'').trim()
+  const t=String(title||'').trim()
+  const body=String(text||'').trim()
+  if(BROWSER_ERROR_URL_RE.test(u)){
+    return '浏览器加载失败，落入错误页（'+u+'）。'
+  }
+  if(BLANK_URL_RE.test(u)){
+    return '目标页面为空白页（'+u+'）。'
+  }
+  if(!/^https?:\/\//i.test(u)){
+    return '目标页面跳转到了非 http(s) 地址（'+(u||'空地址')+'）。'
+  }
+  if(Number.isFinite(httpStatus)&&httpStatus>=400){
+    return '目标页面返回 HTTP '+httpStatus+' 错误。'
+  }
+  if(hasErrorDom){
+    const code=body.match(CHROMIUM_ERR_CODE_RE)?.[0]
+    return '浏览器返回错误页'+(code?'（'+code+'）':'')+'。'
+  }
+  const compact=body.replace(/\s+/g,' ')
+  const errCode=compact.match(CHROMIUM_ERR_CODE_RE)?.[0]||''
+  if(CHROMIUM_ERROR_TITLE_RE.test(t)&&(errCode||CHROMIUM_ERROR_PHRASE_RE.test(compact)||compact.length<600)){
+    return '浏览器返回错误页（'+(errCode||t)+'）。'
+  }
+  if(CHROMIUM_ERROR_PHRASE_RE.test(compact)&&(errCode||compact.length<500)){
+    return '浏览器返回错误页'+(errCode?'（'+errCode+'）':'')+'。'
+  }
+  if(errCode&&compact.length<300){
+    let host=''
+    try{host=new URL(u).hostname}catch{}
+    if(!t||t===u||(host&&t===host)||/^https?:\/\//i.test(t)||CHROMIUM_ERR_CODE_RE.test(t)){
+      return '浏览器返回错误页（'+errCode+'）。'
+    }
+  }
+  return ''
+}
+
+// Build a read-only ego-browser nodejs script with a unique taskSpace name and serialized URL config.
+export function buildEgoBrowseScript({url,taskName,waitMs=4500}={}){
+  const safeUrl=validateBrowseUrl(url)
+  const rawName=taskName
+    ?String(taskName).replace(/[^a-z0-9._-]/gi,'-').slice(0,48)
+    :('agenthub-browse-'+Date.now().toString(36)+'-'+randomUUID().slice(0,8))
+  const safeName=rawName||('agenthub-browse-'+randomUUID().slice(0,8))
+  const safeWait=Math.min(10000,Math.max(300,Math.round(Number(waitMs)||4500)))
+  const cfg=safeJsonLiteral({url:safeUrl,waitMs:safeWait,maxText:BROWSE_MAX_TEXT})
+  return `const cfg=${cfg};
+const task=await taskSpace(${safeJsonLiteral(safeName)});
+const taskId=[task&&task.spaceId,task&&task.id,task&&task.taskId].map(v=>typeof v==='boolean'?NaN:Number(v)).find(n=>Number.isSafeInteger(n)&&n>0)||0;
+if(taskId>0)console.log(${JSON.stringify(EGO_TASK_MARK)}+taskId);
+const result={taskId,ok:false,preset:'browse',url:'',title:'',text:'',httpStatus:0,hasErrorDom:false,error:''};
+try{
+  const p=task.page('p1');
+  let navRes;
+  try{
+    navRes=await p.goto(cfg.url);
+  }catch(err){
+    // A slow subresource can delay load after Ego has committed the new document.
+    // This is a fresh page; never reuse an uncommitted previous document.
+    if(!/timed out .*waiting for load; navigation committed at /i.test(err.message))throw err;
+    const readable=await p.evaluate(()=>document.readyState==='interactive'||document.readyState==='complete');
+    if(!readable)throw err;
+  }
+  const status=typeof navRes?.status==='function'?Number(navRes.status()):Number(navRes?.status||0);
+  if(Number.isFinite(status)&&status>=100&&status<600)result.httpStatus=status;
+  if(typeof p.waitForSelector==='function'){
+    try{await p.waitForSelector('body',{timeout:Math.min(8000,Math.max(1000,cfg.waitMs))});}catch{}
+  }
+  const snap=await p.evaluate(async(opts)=>{
+    /* Reject HTTP 4xx/5xx via Navigation Timing when p.goto omits status. */
+    let navStatus=0;
+    try{
+      const nav=typeof performance!=='undefined'&&typeof performance?.getEntriesByType==='function'
+        ?performance.getEntriesByType('navigation')?.[0]
+        :null;
+      const rawStatus=nav?.responseStatus;
+      navStatus=typeof rawStatus==='boolean'?NaN:Number(rawStatus||0);
+    }catch{}
+    if(Number.isFinite(navStatus)&&navStatus>=400){
+      throw new Error('目标页面返回 HTTP '+navStatus+' 错误。');
+    }
+    const limit=Math.min(10000,Math.max(300,Number(opts?.waitMs)||4500));
+    const maxText=Math.min(3200,Math.max(1,Number(opts?.maxText)||3200));
+    const deadline=Date.now()+limit;
+    const read=()=>{
+      const href=String(typeof location!=='undefined'&&location&&location.href?location.href:'');
+      const title=String(typeof document!=='undefined'&&document&&document.title?document.title:'').trim();
+      const rawText=String(typeof document!=='undefined'&&document&&document.body&&typeof document.body.innerText==='string'?document.body.innerText:'');
+      const text=rawText.replace(/\\r\\n/g,'\\n').trim().slice(0,maxText);
+      const hasErrorDom=Boolean(
+        typeof document!=='undefined'&&document&&(
+          document.getElementById?.('main-frame-error')||
+          document.querySelector?.('.neterror, #error-information-popup-content')
+        )
+      );
+      return {url:href,title,text,readyState:String(typeof document!=='undefined'&&document&&document.readyState?document.readyState:''),hasErrorDom};
+    };
+    let cur=read();
+    while(Date.now()<deadline){
+      if(cur.hasErrorDom||!/^https?:/i.test(cur.url))break;
+      if(cur.text.length>0&&(!cur.readyState||cur.readyState==='complete'||cur.readyState==='interactive'))break;
+      await new Promise(r=>setTimeout(r,150));
+      cur=read();
+    }
+    if(!cur.hasErrorDom&&/^https?:/i.test(cur.url)&&cur.text.length>0&&cur.readyState&&cur.readyState!=='complete'){
+      await new Promise(r=>setTimeout(r,200));
+      cur=read();
+    }
+    return {url:cur.url,title:cur.title,text:cur.text,hasErrorDom:cur.hasErrorDom};
+  },{waitMs:cfg.waitMs,maxText:cfg.maxText});
+  result.url=String(snap?.url||'');
+  result.title=String(snap?.title||'');
+  result.text=String(snap?.text||'').replace(/\\r\\n/g,'\\n').trim().slice(0,cfg.maxText);
+  result.hasErrorDom=Boolean(snap?.hasErrorDom);
+  if(result.httpStatus>=400){
+    result.ok=false;
+    result.error='目标页面返回 HTTP '+result.httpStatus+' 错误。';
+  }else if(result.hasErrorDom||/^chrome-error:/i.test(result.url)||/^about:neterror/i.test(result.url)){
+    result.ok=false;
+    result.error='浏览器加载失败，落入错误页。';
+  }else if(!/^https?:\\/\\//i.test(result.url)){
+    result.ok=false;
+    result.error='目标页面为空白页或跳转到非 http(s) 地址。';
+  }else if(!result.text){
+    result.ok=false;
+    result.error='目标页面正文为空，未读取到可见内容。';
+  }else{
+    result.ok=true;
+  }
+}catch(err){
+  result.ok=false;
+  result.error=err?.message||String(err);
+}finally{
+  console.log(${JSON.stringify(EGO_RESULT_MARK)}+JSON.stringify(result));
+}
+`
+}
+
+// Read-only website browsing through local ego-browser with strict URL validation, timeout, abort, and space cleanup.
+export async function browseForTask(opts){
+  const {url,signal=null,timeoutMs=30000,resolveBin=null,egoRunner=null}=isPlainObject(opts)?opts:{}
+  const safeUrl=validateBrowseUrl(url)
+  if(signal?.aborted)throw Error('网站浏览已取消。')
+  const ego=inspectEgo({resolveBin})
+  if(!ego.ready){
+    throw Error('未找到本机 ego-browser 命令，无法通过 Ego 只读浏览网站。')
+  }
+  const effectiveTimeout=Math.min(120000,Math.max(egoRunner?50:200,Math.round(Number(timeoutMs)||30000)))
+  const waitMs=Math.min(5000,Math.max(300,Math.floor(effectiveTimeout/4)))
+  const taskName='agenthub-browse-'+Date.now().toString(36)+'-'+randomUUID().slice(0,8)
+  const script=buildEgoBrowseScript({url:safeUrl,taskName,waitMs})
+  // Keep cleanup independent of caller signal so task.finish({keep:[]}) still runs after cancel or timeout.
+  const runScript=egoRunner||(({script:s,signal:sig,cleanup=false,timeoutMs:tm})=>execEgoNodejs({
+    egoPath:ego.path,
+    script:s,
+    signal:cleanup?null:sig,
+    timeoutMs:cleanup?20000:(tm||effectiveTimeout)
+  }))
+  const runAc=new AbortController()
+  let callerAborted=Boolean(signal?.aborted)
+  let hostTimedOut=false
+  let hostTimer=null
+  let graceTimer=null
+  const onCallerAbort=()=>{
+    callerAborted=true
+    runAc.abort()
+  }
+  signal?.addEventListener('abort',onCallerAbort,{once:true})
+  let egoTaskId=0
+  try{
+    const hostTimerMs=egoRunner?effectiveTimeout:(effectiveTimeout+3500)
+    const execPromise=Promise.resolve().then(()=>runScript({
+      script,
+      signal:runAc.signal,
+      url:safeUrl,
+      timeoutMs:effectiveTimeout,
+      cleanup:false
+    }))
+    let execRes
+    try{
+      if(egoRunner){
+        // Prevent an uncooperative mock runner from hanging after abort or timeout.
+        execPromise.catch(()=>{})
+        const settleFallback=new Promise(resolveFallback=>{
+          const armGrace=()=>{
+            if(graceTimer)return
+            graceTimer=setTimeout(()=>{
+              resolveFallback({code:-1,stdout:'',stderr:'',cancelled:callerAborted,timedOut:hostTimedOut})
+            },150)
+          }
+          hostTimer=setTimeout(()=>{
+            hostTimedOut=true
+            runAc.abort()
+            armGrace()
+          },hostTimerMs)
+          runAc.signal.addEventListener('abort',armGrace,{once:true})
+        })
+        execRes=await Promise.race([execPromise,settleFallback])
+      }else{
+        hostTimer=setTimeout(()=>{
+          hostTimedOut=true
+          runAc.abort()
+        },hostTimerMs)
+        execRes=await execPromise
+      }
+    }catch(err){
+      const fromErr=parseEgoOutput(err?.stdout,err?.stderr)
+      const rawErrTaskId=[err?.spaceId,err?.taskId].map(v=>typeof v==='boolean'?NaN:Number(v)).find(n=>Number.isSafeInteger(n)&&n>0)||0
+      egoTaskId=fromErr.taskId||rawErrTaskId
+      if(callerAborted||signal?.aborted)throw Error('网站浏览已取消。')
+      if(hostTimedOut)throw Error('Ego 网页浏览超时。')
+      throw Error('Ego 网页浏览失败：'+(err?.message||String(err)))
+    }finally{
+      clearTimeout(hostTimer)
+      clearTimeout(graceTimer)
+      signal?.removeEventListener('abort',onCallerAbort)
+    }
+
+    const {taskId:parsedTaskId,parsed}=parseEgoOutput(execRes)
+    egoTaskId=parsedTaskId
+    const cancelled=Boolean(callerAborted||signal?.aborted||(execRes?.cancelled&&!hostTimedOut))
+    const timedOut=Boolean(!cancelled&&(hostTimedOut||execRes?.timedOut))
+    if(cancelled){
+      throw Error('网站浏览已取消。')
+    }
+    if(timedOut){
+      const detail=(parsed&&!parsed.ok&&parsed.error?parsed.error.trim():'')||formatRawOutputReason(execRes,{includeMarkerFallback:false})
+      throw Error(detail?'Ego 网页浏览超时（'+detail+'）。':'Ego 网页浏览超时。')
+    }
+    if(!parsed){
+      throw Error('Ego 未返回可解析的网页浏览结果（'+formatRawOutputReason(execRes,{includeMarkerFallback:true})+'）。')
+    }
+    if(parsed.ok!==true){
+      const detail=typeof parsed.error==='string'?parsed.error.trim().split('\n')[0].replace(/^.*?Error: (目标页面返回 HTTP \d+ 错误。).*$/,'$1'):''
+      if(!detail)throw Error('Ego 网页浏览失败。')
+      throw Error(/^(?:目标页面|浏览器|Ego|网址)/.test(detail)?detail:('Ego 网页浏览失败：'+detail))
+    }
+    if(execRes?.code!==0){
+      const detail=formatRawOutputReason(execRes,{includeMarkerFallback:false})
+      throw Error('Ego 进程异常退出（exitCode='+(execRes?.code??-1)+(detail?'：'+detail:'')+'）。')
+    }
+
+    const rawFinalUrl=String(parsed.url||'').trim()
+    const rawTitle=String(parsed.title||'').trim().slice(0,300)
+    const rawText=String(parsed.text||'').replace(/\r\n/g,'\n').trim().slice(0,BROWSE_MAX_TEXT)
+    const httpStatus=Number(parsed.httpStatus||0)
+    const hasErrorDom=Boolean(parsed.hasErrorDom)
+    const errPage=detectBrowserErrorPage({url:rawFinalUrl,title:rawTitle,text:rawText,hasErrorDom,httpStatus})
+    if(errPage)throw Error(errPage)
+    const finalUrl=validateBrowseUrl(rawFinalUrl)
+    if(!rawText)throw Error('目标页面正文为空，未读取到可见内容。')
+    return {url:finalUrl,title:rawTitle,text:rawText}
+  }finally{
+    clearTimeout(hostTimer)
+    clearTimeout(graceTimer)
+    signal?.removeEventListener('abort',onCallerAbort)
+    if(egoTaskId>0){
+      try{
+        await runScript({script:buildEgoFinishScript(egoTaskId),signal:null,url:safeUrl,cleanup:true,timeoutMs:20000})
+      }catch{}
+    }
+  }
 }

@@ -8,7 +8,7 @@ import vm from 'node:vm'
 import {Hub} from '../hub.mjs'
 import {createApp} from '../server.mjs'
 import {runVisualCheck} from '../visual.mjs'
-import {resolveProjectFramework} from '../public/hub100.js'
+import {resolveProjectFramework,pickPeerAgent,COUNCIL_MEMBERS,isCouncilMember} from '../public/hub100.js'
 
 const REPO_ROOT=new URL('..',import.meta.url)
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
@@ -243,7 +243,7 @@ function createVisualUiHarness(){
     names:{codex:'Codex',claude:'Claude Code',cursor:'Cursor',antigravity:'Antigravity'},
     document:doc,
     crypto:{randomUUID},
-    resolveProjectFramework,
+    resolveProjectFramework,pickPeerAgent,COUNCIL_MEMBERS,isCouncilMember,state:{available:null},
     visualFrameworkToolDesc:fw=>fw?.toolLabel||'独立静态预览服务',
     $:sel=>els.get(sel)||null,
     esc:v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),

@@ -225,7 +225,7 @@ test('大 TS 文件小范围精确文本替换、禁止改写配置依赖脚本�
     if(o.prompt.includes('【阶段：探索】')){
       return {answer:'定位到 core/index.mjs 与 bigPanel.ts',data:{answer:'定位到 core/index.mjs 与 bigPanel.ts',read:['packages/core/src/index.mjs',{path:'packages/core/src/bigPanel.ts',startLine:700,endLine:710}],more:false}}
     }
-    if(o.agent==='claude'){
+    if(o.agent==='cursor'){
       assert.ok(o.prompt.includes('New Title'))
       assert.ok(o.prompt.includes('通过 2 / 2'))
       return {answer:'Vitest 通过且改动精准',data:{answer:'Vitest 通过且改动精准',verdict:'approve'}}
@@ -250,7 +250,7 @@ test('大 TS 文件小范围精确文本替换、禁止改写配置依赖脚本�
   const id=hub.list()[0].id
   hub.link(id,repo)
   const tid=hub.submit(id,{
-    key:'vct-run',room:'group',mode:'autonomous',lead:'antigravity',peer:'claude',
+    key:'vct-run',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
     text:'更新 core label 为 new-core 并将 bigPanel.ts 的标题改为 New Title',
     confirmTest:true,
     testSuite:{runner:'pnpm-vitest',files:[],checks:{build:false,typecheck:false}}
@@ -445,7 +445,7 @@ test('Vibe 简短引导提示、多文件自主开发返工保留上轮未写回
     if(o.prompt.includes('【阶段：探索】')){
       return {answer:'正在查看首页核心文案配置。',data:{answer:'正在查看首页核心文案配置。',read:['packages/core/src/index.mjs'],more:false}}
     }
-    if(o.agent==='claude'){
+    if(o.agent==='cursor'){
       return {answer:'体验更直观，可以点预览核对后生效。',data:{answer:'体验更直观，可以点预览核对后生效。',verdict:'approve'}}
     }
     round++
@@ -489,7 +489,7 @@ test('Vibe 简短引导提示、多文件自主开发返工保留上轮未写回
 
   // Round 1: autonomous task reaches approval with 2 candidate files (not yet written to repo1).
   const t1=hub.submit(id,{
-    key:'rework-r1',room:'group',mode:'autonomous',lead:'antigravity',peer:'claude',
+    key:'rework-r1',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
     text:'给首页加上新核心标签和副标题',
     confirmTest:true,
     testSuite:{runner:'pnpm-vitest',files:[],checks:{build:false,typecheck:false}}
@@ -510,7 +510,7 @@ test('Vibe 简短引导提示、多文件自主开发返工保留上轮未写回
 
   // Rework must require fresh confirmation (cannot carry over confirmation silently).
   assert.throws(()=>hub.submit(id,{
-    key:'rework-unconfirmed',room:'group',mode:'autonomous',lead:'antigravity',peer:'claude',
+    key:'rework-unconfirmed',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
     parent:t1,text:'请根据上一版修订：把副标题改成 v2-tag',confirmTest:false,
     testSuite:{runner:'pnpm-vitest',files:[],checks:{build:false,typecheck:false}}
   }),/请先确认/)
@@ -518,7 +518,7 @@ test('Vibe 简短引导提示、多文件自主开发返工保留上轮未写回
   // Round 2 rework: carries original goal and multi-file unwritten candidate diffs/contents to both developer and reviewer.
   const beforeR2=recorded.length
   const t2=hub.submit(id,{
-    key:'rework-r2',room:'group',mode:'autonomous',lead:'antigravity',peer:'claude',
+    key:'rework-r2',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
     parent:t1,text:'请根据上一版修订：把副标题改成 v2-tag',confirmTest:true,
     testSuite:{runner:'pnpm-vitest',files:[],checks:{build:false,typecheck:false}}
   })
@@ -548,7 +548,7 @@ test('Vibe 简短引导提示、多文件自主开发返工保留上轮未写回
   const id2=hub.create('第二个项目')
   hub.link(id2,repo2)
   assert.throws(()=>hub.submit(id2,{
-    key:'cross-proj',room:'group',mode:'autonomous',lead:'antigravity',peer:'claude',
+    key:'cross-proj',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
     parent:t1,text:'跨项目尝试恢复',confirmTest:true,
     testSuite:{runner:'pnpm-vitest',files:[],checks:{build:false,typecheck:false}}
   }),/找不到可交接的任务/)
@@ -557,7 +557,7 @@ test('Vibe 简短引导提示、多文件自主开发返工保留上轮未写回
   hub.link(id,repo2)
   const beforeR3=recorded.length
   const t3=hub.submit(id,{
-    key:'cross-ws',room:'group',mode:'autonomous',lead:'antigravity',peer:'claude',
+    key:'cross-ws',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
     parent:t1,text:'在新工程中只更新核心标签',confirmTest:true,
     testSuite:{runner:'pnpm-vitest',files:[],checks:{build:false,typecheck:false}}
   })

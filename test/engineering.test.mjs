@@ -18,16 +18,16 @@ function fixture(t,runner){
  t.after(()=>{hub.close();rmSync(root,{recursive:true,force:true})})
  hub.link(id,dir)
  const ref=readRef(hub.project(id),'file','fee.mjs',{root})
- const send=(key='job',refs=[ref])=>hub.submit(id,{key,refs,room:'group',mode:'engineering',lead:'antigravity',peer:'claude',text:'2 也免费'})
+ const send=(key='job',refs=[ref])=>hub.submit(id,{key,refs,room:'group',mode:'engineering',lead:'antigravity',peer:'cursor',text:'2 也免费'})
  return {get hub(){return hub},id,dir,file,send,ref,reopen(){hub.close();hub=new Hub(root,runner)},task:()=>hub.get(id).tasks.at(-1),read:()=>readFileSync(file,'utf8')}
 }
-const ok=async o=>o.agent==='claude'?{answer:'边界符合',content:'approve'}:{answer:'包含边界',content:after}
+const ok=async o=>o.agent==='cursor'?{answer:'边界符合',content:'approve'}:{answer:'包含边界',content:after}
 test('真实文件：看到修改后再复核，重启待审批，写回和撤回不污染工作台文档',async t=>{
  const calls=[]
  const x=fixture(t,async o=>{calls.push(o);return ok(o)})
  const task=x.send()
  await tick()
- assert.deepEqual(calls.map(o=>o.agent),['antigravity','claude'])
+ assert.deepEqual(calls.map(o=>o.agent),['antigravity','cursor'])
  assert.ok(calls[1].prompt.includes('n <= 2'))
  assert.equal(x.read(),before)
  x.reopen()
@@ -60,7 +60,7 @@ test('引用范围、审批前冲突和撤回冲突均阻止覆盖',async t=>{
 })
 test('语法错误自动返工一次，复核不通过不允许审批',async t=>{
  let calls=0
- const x=fixture(t,async o=>{calls++;return o.agent==='claude'?{answer:'不符合需求',content:'reject'}:{answer:'修订',content:calls===1?'const =':after}})
+ const x=fixture(t,async o=>{calls++;return o.agent==='cursor'?{answer:'不符合需求',content:'reject'}:{answer:'修订',content:calls===1?'const =':after}})
  const task=x.send()
  await tick()
  assert.equal(calls,3)
@@ -81,7 +81,7 @@ test('仅工程模式为 Antigravity 启用 gemini-4-neon-xhigh，其他模式�
  const claudeArgs=cliArgs({agent:'claude',team:true,engineering:true})
  assert.equal(claudeArgs[claudeArgs.indexOf('--model')+1],'deepseek-flash[1m]')
  const calls=[]
- const x=fixture(t,async o=>{calls.push(o);return o.agent==='claude'?{answer:'同意',content:'approve'}:{answer:'完成',content:after,assignments:[],handoff:'查一下'}})
+ const x=fixture(t,async o=>{calls.push(o);return o.agent==='cursor'?{answer:'同意',content:'approve'}:{answer:'完成',content:after,assignments:[],handoff:'查一下'}})
  x.send('eng')
  await tick()
  assert.equal(calls[0].engineering,true)
@@ -136,7 +136,7 @@ test('复核打回自动返工成功、未改动自动返工、审批退回与�
  const after2=before.replace('< 2','<= 2 /* ok */')
  let leadTurns=0,peerTurns=0
  const x=fixture(t,async o=>{
-  if(o.agent==='claude'){
+  if(o.agent==='cursor'){
    peerTurns++
    return peerTurns===1?{answer:'请补充注释',content:'reject'}:{answer:'修订合理',content:' APPROVE '}
   }
@@ -150,8 +150,8 @@ test('复核打回自动返工成功、未改动自动返工、审批退回与�
  assert.deepEqual(x.task().runs.map(r=>r.role),['实现','复核','修订','复核'])
  assert.equal(x.task().status,'approval')
  assert.equal(x.read(),before)
- assert.throws(()=>x.hub.submit(x.id,{key:'wrong-return',room:'group',mode:'write',lead:'codex',peer:'claude',parent:t1,text:'改文档'}),/先确认/)
- const t2=x.hub.submit(x.id,{key:'eng-return',refs:[x.ref],room:'group',mode:'engineering',lead:'antigravity',peer:'claude',parent:t1,text:'再调一下'})
+ assert.throws(()=>x.hub.submit(x.id,{key:'wrong-return',room:'group',mode:'write',lead:'codex',peer:'cursor',parent:t1,text:'改文档'}),/先确认/)
+ const t2=x.hub.submit(x.id,{key:'eng-return',refs:[x.ref],room:'group',mode:'engineering',lead:'antigravity',peer:'cursor',parent:t1,text:'再调一下'})
  await tick()
  assert.equal(x.hub.get(x.id).tasks[0].status,'returned')
  assert.equal(x.hub.get(x.id).tasks[1].id,t2)
@@ -168,14 +168,14 @@ test('复核打回自动返工成功、未改动自动返工、审批退回与�
  const p2=h2.list()[0].id
  h2.link(p2,dir2)
  const ref2=readRef(h2.project(p2),'file','a.mjs',{root:root2})
- const stoppedId=h2.submit(p2,{key:'s1',refs:[ref2],room:'group',mode:'engineering',lead:'antigravity',peer:'claude',text:'改边界'})
+ const stoppedId=h2.submit(p2,{key:'s1',refs:[ref2],room:'group',mode:'engineering',lead:'antigravity',peer:'cursor',text:'改边界'})
  h2.stop(p2,stoppedId)
  pending[0].resolve({answer:'迟到',content:after})
  await tick()
  assert.equal(h2.get(p2).tasks[0].status,'stopped')
  assert.equal(h2.get(p2).tasks[0].draft,undefined)
  assert.equal(readFileSync(file2,'utf8'),before)
- const restartId=h2.submit(p2,{key:'s2',refs:[ref2],room:'group',mode:'engineering',lead:'antigravity',peer:'claude',text:'再改'})
+ const restartId=h2.submit(p2,{key:'s2',refs:[ref2],room:'group',mode:'engineering',lead:'antigravity',peer:'cursor',text:'再改'})
  h2.close()
  h2=new Hub(root2,async o=>({answer:'不应执行',content:after}))
  assert.equal(h2.get(p2).tasks.find(v=>v.id===restartId).status,'interrupted')
@@ -186,7 +186,7 @@ test('样例项目下支持 JSON 与 CommonJS 工程改动且不触发报名规�
  const cjsBefore='if (false) return;\nmodule.exports = 1;\n',cjsAfter='if (false) return;\nmodule.exports = 2;\n'
  const jsonBefore='{"enabled":false}\n',jsonAfter='{"enabled":true}\n'
  const x=fixture(t,async o=>{
-  if(o.agent==='claude')return {answer:'复核通过',content:'approve'}
+  if(o.agent==='cursor')return {answer:'复核通过',content:'approve'}
   if(o.prompt.includes('只修改 config.json')){
    jsonAttempt++
    return {answer:'改配置',content:jsonAttempt===1?'{"enabled":':jsonAfter}

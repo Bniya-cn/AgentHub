@@ -425,7 +425,7 @@ test('阶段间真实请求协助与讨论分歧：在团队协作与自主开�
     }
     if(o.prompt.includes('【阶段：交换意见】')){
       if(o.agent==='antigravity')return {answer:'建议直接用内联 style 覆盖标题颜色。'}
-      if(o.agent==='claude')return {answer:'我不同意使用内联 style，存在分歧，建议统一放在 App.css 中管理以便维护。'}
+      if(o.agent==='cursor')return {answer:'我不同意使用内联 style，存在分歧，建议统一放在 App.css 中管理以便维护。'}
       return {answer:'复核将检查样式是否统一放在 CSS 中。'}
     }
     if(o.prompt.includes('【阶段：讨论分歧】')){
@@ -509,7 +509,7 @@ test('阶段间真实请求协助与讨论分歧：在团队协作与自主开�
         answer:'先拆分接口方案与交互细节。',
         assignments:[
           {agent:'antigravity',label:'交互',job:'提出交互方案'},
-          {agent:'claude',label:'工程',job:'评审工程可行性'}
+          {agent:'cursor',label:'工程',job:'评审工程可行性'}
         ]
       }
     }
@@ -522,7 +522,7 @@ test('阶段间真实请求协助与讨论分歧：在团队协作与自主开�
       return {answer:'综合分歧讨论后的最终可执行方案。'}
     }
     if(o.agent==='antigravity')return {answer:'建议一次性重构全部页面。'}
-    if(o.agent==='claude')return {answer:'我不同意一次性重构，存在分歧，建议分两期渐进替换以控制风险。'}
+    if(o.agent==='cursor')return {answer:'我不同意一次性重构，存在分歧，建议分两期渐进替换以控制风险。'}
     return {answer:'完成'}
   },{availability:()=>({codex:true,antigravity:true,claude:true,cursor:true})})
   t.after(()=>teamHub.close())
@@ -530,7 +530,7 @@ test('阶段间真实请求协助与讨论分歧：在团队协作与自主开�
   const tTask=teamHub.submit(tmid,{
     key:'team-debate-1',room:'group',mode:'team',lead:'codex',
     teamConfig:{lead:'codex',strategy:'all',draft:false,seats:[
-      {agent:'codex',focus:'统筹'},{agent:'antigravity',focus:'交互'},{agent:'claude',focus:'工程'}
+      {agent:'codex',focus:'统筹'},{agent:'antigravity',focus:'交互'},{agent:'cursor',focus:'工程'}
     ]},
     text:'讨论新版工作台升级方案'
   })
@@ -556,8 +556,8 @@ test('额度失败自动换人保留上下文，且独立复核人严禁参与�
   writeFileSync(join(repo,'src','calc.mjs'),'export const mul = (a, b) => a + b;\n')
   writeFileSync(join(repo,'test','calc.test.mjs'),`import {test} from 'node:test'\nimport assert from 'node:assert/strict'\nimport {mul} from '../src/calc.mjs'\ntest('乘法正确',()=>{assert.equal(mul(3,4),12)})\n`)
 
-  // Scenario A: Writer (antigravity) hits quota during implementing; reviewer is cursor; codex takes over with preserved context.
-  // Then reviewer (cursor) hits quota during reviewing; claude (never wrote!) takes over review.
+  // The production worker exhausts quota during implementation. A teammate takes over.
+  // A second failure must go to a non-writing reviewer, never to DeepSeek.
   let replacementSawContext=false
   const writeActors=[],reviewActors=[]
   const hub=new Hub(join(root,'data-a'),async o=>{
@@ -566,8 +566,8 @@ test('额度失败自动换人保留上下文，且独立复核人严禁参与�
     }
     if(o.prompt.includes('【阶段：实现】')){
       writeActors.push(o.agent)
-      if(o.agent==='antigravity')throw Error('当前额度已用尽，请更换成员重新派发，或等额度恢复后再试。')
-      replacementSawContext=o.prompt.includes('a + b')&&o.prompt.includes('自动接手')&&o.prompt.includes('Antigravity')
+      if(o.agent==='claude')throw Error('当前额度已用尽，请更换成员重新派发，或等额度恢复后再试。')
+      replacementSawContext=o.prompt.includes('a + b')&&o.prompt.includes('自动接手')&&o.prompt.includes('Claude Code')
       return {
         answer:'接手并修复乘法运算。',
         data:{answer:'接手并修复乘法运算。',changes:[{path:'src/calc.mjs',content:'export const mul = (a, b) => a * b;\n'}]}
@@ -580,13 +580,13 @@ test('额度失败自动换人保留上下文，且独立复核人严禁参与�
       return {answer:'独立复核接手完成，测试通过。',data:{answer:'独立复核接手完成，测试通过。',verdict:'approve'}}
     }
     throw Error('unexpected call: '+o.agent)
-  },{availability:()=>({antigravity:true,codex:true,cursor:true,claude:true})})
+  },{availability:()=>({claude:true,codex:true,cursor:true,antigravity:true})})
   t.after(()=>hub.close())
 
   const id=hub.list()[0].id
   hub.link(id,repo)
   const tid=hub.submit(id,{
-    key:'quota-failover-ok',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
+    key:'quota-failover-ok',room:'group',mode:'autonomous',lead:'claude',peer:'cursor',
     text:'把 src/calc.mjs 中的 mul 修复为乘法',confirmTest:true,
     testSuite:{runner:'node-test',files:['test/calc.test.mjs']}
   })
@@ -596,9 +596,10 @@ test('额度失败自动换人保留上下文，且独立复核人严禁参与�
   assert.equal(writeActors.includes('cursor'),false,'independent reviewer cursor MUST NEVER participate in writing')
   const finalWriter=writeActors.at(-1)
   const finalReviewer=reviewActors.at(-1)
-  assert.ok(finalWriter&&finalWriter!=='antigravity'&&finalWriter!=='cursor')
+  assert.ok(finalWriter&&finalWriter!=='claude'&&finalWriter!=='cursor')
+  assert.notEqual(finalReviewer,'claude')
   assert.ok(finalReviewer&&!writeActors.includes(finalReviewer),'replacement reviewer must NOT be any writer')
-  assert.ok(ready.teamEvents.some(e=>e.kind==='warn'&&e.agent==='antigravity'&&e.message.includes('额度')))
+  assert.ok(ready.teamEvents.some(e=>e.kind==='warn'&&e.agent==='claude'&&e.message.includes('额度')))
   assert.ok(ready.teamEvents.some(e=>e.kind==='handoff'&&e.agent===finalWriter&&e.message.includes('自动接手')))
   assert.ok(ready.teamEvents.some(e=>e.kind==='warn'&&e.agent==='cursor'&&e.message.includes('额度')))
   assert.ok(ready.teamEvents.some(e=>e.kind==='handoff'&&e.agent===finalReviewer&&e.message.includes('自动接手')))
@@ -698,7 +699,7 @@ test('告别正确',()=>{assert.equal(farewell('Alice'),'再见 Alice')})
   let w1Try=0,w2Try=0,sawConflictFeedback=false
   const hub=new Hub(join(root,'data'),async o=>{
     if(o.prompt.includes('【阶段：探索】'))return {answer:'已查看 src/messages.mjs',data:{answer:'已查看 src/messages.mjs',read:['src/messages.mjs'],more:false}}
-    if(o.agent==='claude'&&o.prompt.includes('【阶段：复核】')){
+    if(o.agent==='cursor'&&o.prompt.includes('【阶段：复核】')){
       assert.ok(o.prompt.includes('你好 ')&&o.prompt.includes('再见 '))
       return {answer:'同文件三方合并准确，全部测试通过。',data:{answer:'同文件三方合并准确，全部测试通过。',verdict:'approve'}}
     }
@@ -725,7 +726,7 @@ test('告别正确',()=>{assert.equal(farewell('Alice'),'再见 Alice')})
   const id=hub.list()[0].id
   hub.link(id,repo)
   const tid=hub.submit(id,{
-    key:'merge-3way-e2e',room:'group',mode:'autonomous',lead:'antigravity',peer:'claude',
+    key:'merge-3way-e2e',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
     text:'同时把 greet 改为中文问候并把 farewell 改为中文告别',confirmTest:true,
     testSuite:{runner:'node-test',files:['test/messages.test.mjs']},
     parallelDev:{
@@ -770,7 +771,7 @@ test('可选独立 Git 分支提交与安全回滚：审批不自动提交，仅
 
   let hub=new Hub(join(root,'data'),async o=>{
     if(o.prompt.includes('【阶段：探索】'))return {answer:'已读 fee.mjs',data:{answer:'已读 fee.mjs',read:['src/fee.mjs'],more:false}}
-    if(o.agent==='claude')return {answer:'测试通过',data:{answer:'测试通过',verdict:'approve'}}
+    if(o.agent==='cursor')return {answer:'测试通过',data:{answer:'测试通过',verdict:'approve'}}
     return {answer:'修复边界',data:{answer:'修复边界',changes:[{path:'src/fee.mjs',content:'export const fee = n => n <= 2 ? 0 : 10;\n'}]}}
   },{availability:()=>({antigravity:true,claude:true,codex:true,cursor:true})})
   t.after(()=>hub.close())
@@ -778,7 +779,7 @@ test('可选独立 Git 分支提交与安全回滚：审批不自动提交，仅
   const id=hub.list()[0].id
   hub.link(id,repo)
   const tid=hub.submit(id,{
-    key:'git-pub-1',room:'group',mode:'autonomous',lead:'antigravity',peer:'claude',
+    key:'git-pub-1',room:'group',mode:'autonomous',lead:'antigravity',peer:'cursor',
     text:'让 fee(2) 也返回 0',confirmTest:true,testSuite:{runner:'node-test',files:['test/fee.test.mjs']}
   })
   const ready=await waitTask(()=>hub.get(id).tasks.find(x=>x.id===tid))

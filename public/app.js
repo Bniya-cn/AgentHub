@@ -2,9 +2,15 @@ import {diffLines} from './diff.js'
 import {
  ARTIFACT_KINDS,artifactKindMeta,validateBranchName,formatBytes,
  sanitizeHtmlForSandbox,classifyArtifactPreview,compareArtifactVersions,
- summarizeTaskMetrics,normalizeTeamEvents,resolveProjectFramework,extractBranchRecord
+ summarizeTaskMetrics,normalizeTeamEvents,summarizeTeamRelations,
+ resolveProjectFramework,extractBranchRecord,
+ COUNCIL_MEMBERS,isCouncilMember,modeRequiresCouncilLead,
+ pickHostAgent,pickPeerAgent,resolveModeAgents,
+ normalizeTeamConfig,normalizeParallelConfig,
+ safeHttpUrl,questionDraftKey,normalizeTaskQuestion,needsDiscussOnlyFallback,
+ normalizeTaskAnswers,normalizeTaskBrowse,countPendingTasks
 } from './hub100.js'
-const APP_VERSION='1.0.0'
+const APP_VERSION='1.1.0'
 const $=selector=>document.querySelector(selector)
 const glyphs={
  fold:'M3 5h18v14H3z M9 5v14', check:'m4 12 5 5L20 6', close:'M6 6l12 12M18 6 6 18',plus:'M12 5v14M5 12h14',
@@ -25,7 +31,9 @@ const glyphs={
  branch:'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9',
  shield:'M12 3 4 6v6c0 5 3.5 8.5 8 10 4.5-1.5 8-5 8-10V6z',
  refresh:'M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5',
- compare:'M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M12 2v20'
+ compare:'M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M12 2v20',
+ question:'M9.5 9a2.5 2.5 0 1 1 4.2 1.8c-.9.7-1.7 1.3-1.7 2.7M12 17.5h.01M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0',
+ globe:'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20zM2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20'
 }
 function icon(k,size=16){return '<svg aria-hidden="true" width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="'+glyphs[k]+'"/></svg>'}
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
@@ -41,12 +49,12 @@ function connection(a){
 }
 const charge=r=>r.estimatedUSD!=null?'CLI 估算 $'+r.estimatedUSD.toFixed(5)+'，非实扣':'未提供费用'
 const when=ms=>new Date(ms).toDateString()===new Date().toDateString()?time(ms):new Date(ms).toLocaleDateString('zh-CN')+' '+time(ms)
-const statuses={waiting:'待回填',queued:'排队中',running:'进行中',done:'已完成',failed:'未完成',stopped:'已停止',approval:'待确认',returned:'已退回',rejected:'已拒绝',interrupted:'已中断'}
+const statuses={waiting:'待回填',queued:'排队中',running:'进行中',question:'等你回答',done:'已完成',failed:'未完成',stopped:'已停止',approval:'待确认',returned:'已退回',rejected:'已拒绝',interrupted:'已中断'}
 const modes={team:['工作群','按项目分工协作，可临时换人','group'],visual:['点选预览','支持静态 / Vite (React/Vue/Svelte) / Next 内嵌预览，点选修改并验收','target'],autonomous:['自主开发','自主探索改多文件，隔离跑测试与复核，审批后整批写回','terminal'],engineering:['工程改动','隔离修改已关联工程文件，复核并审批后写回','code'],image:['Codex 生图','生成一张图片，发送前确认','layers'],chat:['单独对话','只让点名的成员回答','bubble'],relay:['接力协作','负责人分工，队友复核，负责人修订','relay'],parallel:['并行评审','同时独立分析，再由负责人汇总','split'],write:['修改文件','先复核，再提交文件草稿供你确认','edit']}
 const hello='活动允许在截止的最后一秒报名，20:00:00 当秒有效。请检查当前规则，列出截止前、截止时、截止后一秒三种预期，再给出修正方案。'
 const time=ms=>new Date(ms).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
 const elapsed=ms=>Math.max(0,ms/1000).toFixed(1)+' 秒'
-const other=a=>a==='codex'?'claude':'codex'
+const other=(a,pref='')=>pickPeerAgent(a,pref,state?.available)
 const act=(a,title,html,cls='',id='')=>'<button type="button" title="'+esc(title)+'" aria-label="'+esc(title)+'" class="'+cls+'" data-action="'+a+'" data-id="'+esc(id)+'">'+html+'</button>'
 function avatar(a){
  const svg=a==='cursor'?'<path fill="white" d="M5 3 20 12 13 13.5 10 21Z"/>':a==='antigravity'?'<path fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" d="M3 17C8 16 8 6 12 6S16 16 21 17"/>':a==='claude'?'<g stroke="white" stroke-width="2.1" stroke-linecap="round">'+Array.from({length:12},(_,i)=>'<path d="M12 3v7" transform="rotate('+i*30+' 12 12)"/>').join('')+'</g>':'<path d="M7 7 12 12 7 17M13 17h5" stroke="white" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
@@ -54,16 +62,16 @@ function avatar(a){
 }
 
 const input=$('#message'),dialog=$('#dialog')
-let switching=false,state,project,rev='',room='group',lead='codex',peer='claude',mode='relay',selected='',tab='detail',ref=null,menu='',busy=false,offline=false,transferring='',refreshID=0,toastTimer
+let switching=false,state,project,rev='',room='group',lead='codex',peer='cursor',mode='relay',selected='',tab='detail',ref=null,menu='',busy=false,offline=false,transferring='',refreshID=0,toastTimer
 const tasks=()=>project.tasks.filter(t=>t.room===room)
-const focus=()=>tasks().find(t=>t.id===selected)||tasks().findLast(t=>['running','approval'].includes(t.status))||tasks().at(-1)
+const focus=()=>tasks().find(t=>t.id===selected)||tasks().findLast(t=>['running','question','approval'].includes(t.status))||tasks().at(-1)
 const repoName=dir=>{if(!dir)return '';const s=dir.replace(/[\\/]+$/,'');return s.split(/[\\/]/).pop()||s}
 const engTarget=t=>t?.engineering?t.refs?.find(r=>r.kind==='file'):null
 const engPath=(t,full=false)=>{const f=engTarget(t);if(!f)return '';return full?t.engineering.replace(/[\\/]+$/,'')+'/'+f.name:f.name}
-const autoPhases={queued:'排队中',planning:'自动分工中',consulting:'收集成员意见中',asserting:'生成验收断言中',visual:'点选预览中',exploring:'探索文件',implementing:'编写改动',testing:'隔离测试中',verifying:'自动页面验收中',reviewing:'队友复核中',revising:'自动修订中',approval:'待审批整批写回',done:'已整批写回',failed:'未完成',stopped:'已停止',rejected:'已拒绝',returned:'已退回',interrupted:'已中断',undone:'已整批撤回'}
+const autoPhases={queued:'排队中',planning:'自动分工中',consulting:'收集成员意见中',asserting:'生成验收断言中',visual:'点选预览中',exploring:'探索文件',implementing:'编写改动',testing:'隔离测试中',verifying:'自动页面验收中',reviewing:'队友复核中',revising:'自动修订中',question:'等你回答',approval:'待审批整批写回',done:'已整批写回',failed:'未完成',stopped:'已停止',rejected:'已拒绝',returned:'已退回',interrupted:'已中断',undone:'已整批撤回'}
 const isAutoLike=t=>Boolean(t&&(t.mode==='autonomous'||t.mode==='visual'))
 const assertionOpLabel={text:'文本等于',placeholder:'占位符为',visible:'元素可见',click:'点击',fill:'输入',press:'按键',css:'样式为',contains:'包含文本',count:'数量为'}
-const defaultRoleFocus={codex:'统筹协调、方案把关与综合决策',antigravity:'文案生成、视频与图片分析',claude:'简单工作、快速整理与测试',cursor:'工程性能、资料检索与复核'}
+const defaultRoleFocus={codex:'统筹协调、方案把关与综合决策',antigravity:'文案生成、视频与图片分析',claude:'生产执行、快速整理与测试（仅执行）',cursor:'工程性能、资料检索与复核'}
 const defaultImageComparison=[
  {id:'nano-banana-3',label:'Nano Banana 3 方案',connected:false,note:'本机工作台未接入 Nano Banana 3 接口，仅可在群内对比提示词、风格与构图思路，不会假装调用。'},
  {id:'gpt-2-6',label:'GPT 2.6 / Codex 生图方案',connected:false,codexCli:true,note:'未直连独立 GPT 2.6 API；实际生图仅在手动点击「确认生图」后通过本机 Codex CLI 执行（模型能力以账号为准）。'}
@@ -82,7 +90,99 @@ const branchRecords=new Map()
 const artifactTextCache=new Map()
 const artifactTextPending=new Set()
 const dismissedArtifactJobs=new Set()
+const QUESTION_DRAFTS_KEY='agenthub.questionDrafts'
+const questionStates=new Map()
+let composingQuestionKey='',deferredRefreshDraw=false
 let pluginCategory='all',pendingVisualSend=null,activeModalKind=''
+// Hydrate unfinished blocking-question drafts across page reloads and project switches.
+function loadQuestionDrafts(){
+ try{
+  const raw=localStorage.getItem(QUESTION_DRAFTS_KEY)
+  if(!raw)return
+  const parsed=JSON.parse(raw)
+  if(!parsed||typeof parsed!=='object')return
+  for(const [k,v] of Object.entries(parsed)){
+   if(typeof k==='string'&&typeof v==='string'&&v){
+    questionStates.set(k,{draft:v,submitting:false,chosenOption:'',error:''})
+   }
+  }
+ }catch{}
+}
+function persistQuestionDrafts(){
+ try{
+  const obj={}
+  let count=0
+  for(const [k,v] of questionStates.entries()){
+   if(typeof v?.draft==='string'&&v.draft){
+    obj[k]=v.draft
+    if(++count>=30)break
+   }
+  }
+  if(count)localStorage.setItem(QUESTION_DRAFTS_KEY,JSON.stringify(obj))
+  else localStorage.removeItem(QUESTION_DRAFTS_KEY)
+ }catch{}
+}
+function getQuestionState(pid,tid,qid){
+ const key=questionDraftKey(pid,tid,qid)
+ if(!key)return {draft:'',submitting:false,chosenOption:'',error:''}
+ if(!questionStates.has(key)){
+  questionStates.set(key,{draft:'',submitting:false,chosenOption:'',error:''})
+ }
+ return questionStates.get(key)
+}
+function setQuestionDraft(pid,tid,qid,val){
+ const key=questionDraftKey(pid,tid,qid)
+ if(!key)return
+ const st=getQuestionState(pid,tid,qid)
+ st.draft=String(val??'')
+ if(st.draft.trim()&&st.error==='请先选择一个选项或输入回答内容。')st.error=''
+ persistQuestionDrafts()
+}
+function clearQuestionState(pid,tid,qid=''){
+ let changed=false
+ const exact=qid?questionDraftKey(pid,tid,qid):''
+ const prefix=`${pid}:${tid}:`
+ for(const k of [...questionStates.keys()]){
+  if(exact?k===exact:k.startsWith(prefix)){
+   questionStates.delete(k)
+   changed=true
+  }
+ }
+ if(changed)persistQuestionDrafts()
+}
+// Prune stale drafts only for the currently loaded project so other projects' drafts remain intact.
+function pruneProjectQuestionStates(proj){
+ if(!proj?.id)return
+ const activeKeys=new Set()
+ for(const t of proj.tasks||[]){
+  if(t.status==='question'&&t.question?.id){
+   const k=questionDraftKey(proj.id,t.id,t.question.id)
+   if(k)activeKeys.add(k)
+  }
+ }
+ const prefix=proj.id+':'
+ let changed=false
+ for(const [k,st] of [...questionStates.entries()]){
+  if(k.startsWith(prefix)&&!activeKeys.has(k)&&!st.submitting){
+   questionStates.delete(k)
+   changed=true
+  }
+ }
+ if(changed)persistQuestionDrafts()
+}
+loadQuestionDrafts()
+// Keep active lead and peer compliant with the active mode and DeepSeek execution-only policy.
+function syncModeAgents(nextMode=mode){
+ if(nextMode==='team'){
+  const cfg=roster()
+  lead=cfg.lead
+  peer=pickPeerAgent(lead,peer,state?.available)
+  return
+ }
+ const resolved=resolveModeAgents({mode:nextMode,lead,peer,available:state?.available})
+ lead=resolved.lead
+ if(resolved.peer)peer=resolved.peer
+}
 let diagCache=null,diagLoading=false,diagDismissed=false
 let updateState={checking:false,result:null}
 const artifactView={projectId:'',mode:'browse',kind:'all',selectedId:'',selectedFile:'',fileForId:'',htmlMode:'sandbox',compareBase:'',compareNext:'',compareFile:'',comparePair:'',loadingFile:false,error:''}
@@ -131,7 +231,7 @@ function pageEvidenceTargetLabel(target){
 function pluginExecState(pid=project?.id){
  const key=pid||'default'
  if(!pluginExecDrafts.has(key)){
-  const firstAvail=members.find(m=>state?.available?.[m])||'codex'
+  const firstAvail=COUNCIL_MEMBERS.find(m=>state?.available?.[m])||members.find(m=>state?.available?.[m])||'cursor'
   pluginExecDrafts.set(key,{kind:'pptx',agent:firstAvail,prompt:'',submitting:false,error:''})
  }
  return pluginExecDrafts.get(key)
@@ -164,9 +264,12 @@ async function fetchArtifactText(artifactId,fileName){
 function visualState(pid=project?.id){
  if(!pid)return {open:false,entry:'index.html',entryTouched:false,trustedConfirm:false,preview:null,pick:null,prompt:'',lead:'antigravity',peer:'cursor',collapsed:false,starting:false,submitting:false,error:''}
  if(!visualSessions.has(pid)){
-  visualSessions.set(pid,{open:false,entry:'index.html',entryTouched:false,trustedConfirm:false,preview:null,pick:null,prompt:'',lead:'antigravity',peer:'cursor',collapsed:false,starting:false,submitting:false,error:''})
+  const initPeer=pickPeerAgent('antigravity','cursor',state?.available)
+  visualSessions.set(pid,{open:false,entry:'index.html',entryTouched:false,trustedConfirm:false,preview:null,pick:null,prompt:'',lead:'antigravity',peer:initPeer,collapsed:false,starting:false,submitting:false,error:''})
  }
- return visualSessions.get(pid)
+ const st=visualSessions.get(pid)
+ st.peer=pickPeerAgent(st.lead,st.peer,state?.available)
+ return st
 }
 function validVisualPreview(raw){
  const p=raw?.preview||raw
@@ -204,8 +307,7 @@ function areaLabel(paths){
  return [...areas].slice(0,4)
 }
 function defaultParallelCfg(){
- const w0='antigravity',w1='codex',rv='claude'
- return {enabled:false,peer:rv,workers:[{agent:w0,scope:'',files:[]},{agent:w1,scope:'',files:[]}]}
+ return normalizeParallelConfig({enabled:false,peer:'cursor',workers:[{agent:'antigravity',scope:'',files:[]},{agent:'codex',scope:'',files:[]}]},state?.available)
 }
 function selectedAutoTests(){
  const wi=project?.workspaceInfo||library?.workspaceInfo
@@ -220,7 +322,7 @@ function selectedAutoTests(){
   typecheck:Boolean(saved?.checks?.typecheck&&wi?.typecheckReady),
   build:Boolean(saved?.checks?.build&&wi?.buildReady)
  }
- const parallelDev=saved?.parallelDev?structuredClone(saved.parallelDev):defaultParallelCfg()
+ const parallelDev=saved?.parallelDev?normalizeParallelConfig(saved.parallelDev,state?.available):defaultParallelCfg()
  const defaultTargets=wi?.previews?.length?[...wi.previews]:['react']
  const pageCheck=saved?.pageCheck
   ?{
@@ -268,7 +370,7 @@ const titleFor=t=>t.text.split('\n')[0].slice(0,50)
 const draftKey=()=>project.id+':'+room
 const drafts=new Map()
 const onceTeams=new Map()
-const roster=()=>onceTeams.get(project.id)||project.teamConfig
+const roster=()=>normalizeTeamConfig(onceTeams.get(project.id)||project.teamConfig,state?.available)
 const activeAgents=()=>roster().seats.map(s=>s.agent)
 const pictureURL=t=>'/api/picture?'+new URLSearchParams({id:project.id,task:t.id})
 const evidenceURL=(t,file)=>'/api/evidence?'+new URLSearchParams({id:project.id,task:t.id,file})
@@ -467,13 +569,18 @@ async function refresh(force=false,id=project?.id||''){
   }
   const prevProjectId=project?.id||''
   state=data;project=data.project;rev=data.rev
+  pruneProjectQuestionStates(project)
   if(prevProjectId&&prevProjectId!==project.id){
    artifactTextCache.clear()
    resetArtifactSelection(true)
   }
   artifactView.projectId=project.id
   localStorage.setItem('agenthub.activeProject',project.id)
-  draw(force)
+  if(composingQuestionKey){
+   deferredRefreshDraw=true
+  }else{
+   draw(force)
+  }
   if(dialog.open&&$('#teamRuns')&&state.team)showTeam()
   if(dialog.open&&activeModalKind==='artifacts'&&!document.activeElement?.closest?.('#dialog select, #dialog input, #dialog textarea'))showArtifactsModal()
   if(dialog.open&&activeModalKind==='pluginExec'&&!document.activeElement?.closest?.('#dialog input, #dialog textarea, #dialog select'))showPluginExecuteModal()
@@ -488,7 +595,12 @@ async function refresh(force=false,id=project?.id||''){
 }
 function navigation(){
  const teamGroup=state.team?.projectId===project.id
- const pending=project.tasks.filter(t=>t.status==='approval').length
+ const pendingInfo=countPendingTasks(project.tasks)
+ const pending=pendingInfo.total
+ const pendingTitle=pending
+  ?'待处理（'+[pendingInfo.questions?pendingInfo.questions+' 项等你回答':'',pendingInfo.approvals?pendingInfo.approvals+' 项待审批':''].filter(Boolean).join('，')+'）'
+  :'待处理'
+ const groupQuestions=project.tasks.filter(t=>t.room==='group'&&t.status==='question').length
  const active=tasks().filter(t=>['queued','running'].includes(t.status)).length
   const activeArtJob=projectArtifactJobs().find(j=>j.status==='running')
   const artCount=projectArtifacts().length
@@ -496,13 +608,13 @@ function navigation(){
   $('#navigation').innerHTML=`
  <div class="workspace">${act('projects','切换项目',icon('folder',18)+'<strong>'+esc(project.name)+'</strong>'+icon('down',14),'workspaceBtn')}${act('new','创建新项目',icon('plus',17),'addProject')}</div>
  ${act('all','全部任务',icon('layers',18)+'全部任务<span class="count">'+project.tasks.length+'</span>','nav')}
- ${act('inbox','待我确认',icon('inbox',18)+'待我确认'+(pending?'<span class="count gold">'+pending+'</span>':''),'nav')}
+ ${act('inbox',pendingTitle,icon('inbox',18)+'待处理'+(pending?'<span class="count gold">'+pending+'</span>':''),'nav')}
  <div class="navlabel">项目群</div>
  ${act('roster','项目分工',icon('group',17)+'项目分工'+icon('right',13),'nav roleNav')}
  ${state.team?.projectId&&!teamGroup?act('project','切换到工程群',icon('group',18)+esc(state.projects.find(x=>x.id===state.team.projectId)?.name||'工程群'),'nav',state.team.projectId):''}
- ${act('room',teamGroup?project.name:'项目协作',icon('hash',18)+(teamGroup?esc(project.name):'项目协作')+(active&&room==='group'?'<i class="pulse"></i>':''),'nav '+(room==='group'?'chosen':''),'group')}
+ ${act('room',teamGroup?project.name:'项目协作',icon('hash',18)+(teamGroup?esc(project.name):'项目协作')+(groupQuestions?'<span class="count gold" title="等你回答">'+groupQuestions+'</span>':active&&room==='group'?'<i class="pulse"></i>':''),'nav '+(room==='group'?'chosen':''),'group')}
  <div class="navlabel">私聊</div>
- ${members.map(a=>act('room','私聊 '+names[a],avatar(a)+'<span>'+names[a]+'</span>'+(connection(a)==='已回应'?'<i class="dot" title="本次启动后已回应"></i>':'<small>'+connection(a)+'</small>'),'nav member '+(room===a?'chosen':''),a)).join('')}
+ ${members.map(a=>{const dmQ=project.tasks.filter(t=>t.room===a&&t.status==='question').length;return act('room','私聊 '+names[a],avatar(a)+'<span>'+names[a]+'</span>'+(dmQ?'<span class="count gold" title="等你回答">'+dmQ+'</span>':connection(a)==='已回应'?'<i class="dot" title="本次启动后已回应"></i>':'<small>'+connection(a)+'</small>'),'nav member '+(room===a?'chosen':''),a)}).join('')}
  ${state.team?act('team','工程协作记录',icon('layers',16)+'工程协作<span class="count">'+state.team.runs.filter(r=>r.status==='done').length+' / '+state.team.runs.length+'</span>','nav'):''}
  <div class="navlabel">项目工具</div>
  ${act('workspace',project.workspace?'关联工程：'+project.workspace:'关联工程',icon('folder',17)+'<span>关联工程</span><small>'+esc(project.workspace?repoName(project.workspace):'未关联')+'</small>','nav doc wsNav'+(project.workspace?' linked':''))}
@@ -541,8 +653,8 @@ function tools(){
     :act('roster','调整参与成员','<span class="teamNames">'+activeAgents().map(avatar).join('')+'</span>成员'+icon('down',12),'tool teamPick'))
   :act('modes','工作方式',icon(modes[mode][2])+modeLabel+icon('down',12),'tool')+
    act('toggleVisual','打开或收起点选预览（支持静态 / Vite / Next）',icon('target',14)+'点选预览','tool visualEntryBtn'+(vst.open?' picked':''))+
-   (mode==='team'?act('roster','本次分工','<span class="teamNames">'+activeAgents().map(avatar).join('')+'</span>'+(onceTeams.has(project.id)?'临时分工':'分工')+icon('down',12),'tool teamPick'):mode==='image'?'':act('mention',mode==='engineering'||mode==='autonomous'||mode==='visual'?'开发成员':'点名成员','<b>@</b>'+names[lead]+icon('down',12),'tool'))+
-   (['chat','team','image'].includes(mode)?'':act('peer','选择复核人',icon(mode==='parallel'?'split':'arrow',14)+names[peer]+icon('down',12),'tool'))}
+   (mode==='team'?act('roster','本次分工','<span class="teamNames">'+activeAgents().map(avatar).join('')+'</span>'+(onceTeams.has(project.id)?'临时分工':'分工')+icon('down',12),'tool teamPick'):mode==='image'?'':act('mention',mode==='engineering'||mode==='autonomous'||mode==='visual'?'开发成员':mode==='parallel'?'评审与汇总':mode==='relay'?'负责人':'点名成员','<b>@</b>'+names[lead]+icon('down',12),'tool'))+
+   (['chat','team','image'].includes(mode)?'':act('peer',mode==='parallel'?'选择评审人':'选择复核人',icon(mode==='parallel'?'split':'arrow',14)+names[peer]+icon('down',12),'tool'))}
  <div class="spacer"></div>${plugBtn}${vibe?'':act('skillMenu','引用 Skill','/ Skill','attachTool')}${act('fileMenu',mode==='engineering'&&!isDM?'选择工程文件':'引用文件','@ 文件','attachTool')}<button class="send" aria-label="发送" type="submit">${icon('send',20)}</button>`
  let ctx=''
  if(!isDM&&mode==='visual'){
@@ -605,7 +717,17 @@ function pop(which=''){
  ++lookup;menu=which;box.hidden=!which;input.removeAttribute('aria-activedescendant')
  if(!which)return
  if(which==='plugins'){renderPluginPopover();return}
- box.innerHTML=which==='modes'?Object.entries(modes).map(([k,m])=>act('mode',m[0],icon(m[2],18)+'<span>'+m[0]+'<small>'+m[1]+'</small></span>'+(mode===k?icon('check'):''),'menuitem',k)).join(''):members.filter(a=>which!=='peer'||a!==lead).map(a=>act(which==='peer'?'choosePeer':'lead',names[a],avatar(a)+'<span>'+names[a]+'<small>'+source[a]+' · '+connection(a)+'</small></span>'+((which==='peer'?peer:lead)===a?icon('check'):''),'menuitem',a)).join('')
+ if(which==='modes'){
+  box.innerHTML=Object.entries(modes).map(([k,m])=>act('mode',m[0],icon(m[2],18)+'<span>'+m[0]+'<small>'+m[1]+'</small></span>'+(mode===k?icon('check'):''),'menuitem',k)).join('')
+  return
+ }
+ // DeepSeek (claude) is execution-only: exclude it from peer/reviewer and host/advisory lead pickers.
+ const pool=which==='peer'
+  ?COUNCIL_MEMBERS.filter(a=>a!==lead)
+  :modeRequiresCouncilLead(mode)
+  ?COUNCIL_MEMBERS
+  :[...COUNCIL_MEMBERS,'claude']
+ box.innerHTML=pool.map(a=>act(which==='peer'?'choosePeer':'lead',names[a],avatar(a)+'<span>'+names[a]+'<small>'+source[a]+(a==='claude'?' · 仅执行':'')+' · '+connection(a)+'</small></span>'+((which==='peer'?peer:lead)===a?icon('check'):''),'menuitem',a)).join('')
 }
 function rich(s){
  return s.split(/(```[\s\S]*?```)/g).map(part=>{
@@ -636,18 +758,165 @@ function renderBranchBar(t){
 function renderTeamEvents(t,vibe,compact=false){
  const events=normalizeTeamEvents(t?.teamEvents)
  if(!events.length)return ''
- const live=['queued','running'].includes(t.status)
+ const live=['queued','running','question'].includes(t.status)
+ const relations=summarizeTeamRelations(events)
+ const relStrip=relations.length
+  ?`<div class="teamRelStrip">${relations.map(rel=>`<span class="evRelTag ${esc(rel.type)}">${esc(rel.label)}</span>`).join('')}</div>`
+  :''
+ const relInline=relations.length?' · '+relations.slice(0,2).map(rel=>rel.label).join(' / ')+(relations.length>2?' 等':''):''
  const rows=events.map(ev=>{
   const who=names[ev.agent]?`<span class="evAgent">${avatar(ev.agent)}<b>${esc(names[ev.agent])}</b></span>`:ev.agent?`<span class="evAgent"><b>${esc(ev.agent)}</b></span>`:'<span class="evAgent"><b>工作台</b></span>'
   const ts=ev.at?new Date(ev.at).toLocaleTimeString('zh-CN',{hour12:false}):'--:--:--'
   return `<li class="teamEvRow"><time>${esc(ts)}</time>${who}<span class="evKindTag ${esc(ev.kind)}">${esc(ev.kindLabel)}</span><span class="evMsg">${esc(ev.message)}</span></li>`
  }).join('')
  const list=`<ol class="teamEvList">${rows}</ol>`
- if(compact)return `<details class="assigned teamEventsFold"${live||events.length<=4?' open':''}><summary>团队事件（${events.length} 条）</summary>${list}</details>`
+ if(compact)return `<details class="assigned teamEventsFold"${live||events.length<=4?' open':''}><summary>团队事件（${events.length} 条）<span class="relInline">${esc(relInline)}</span></summary>${relStrip}${list}</details>`
  if(vibe||(!live&&events.length>4)){
-  return `<details class="techFold teamEventsCard"${live?' open':''}><summary>团队协作事件（${events.length} 条）</summary>${list}</details>`
+  return `<details class="techFold teamEventsCard"${live?' open':''}><summary>团队协作事件（${events.length} 条）<span class="relInline">${esc(relInline)}</span></summary>${relStrip}${list}</details>`
  }
- return `<div class="teamEventsCard"><div class="teamEventsHead">${icon('group',13)}<strong>团队协作事件</strong><span>${events.length} 条</span></div>${list}</div>`
+ return `<div class="teamEventsCard"><div class="teamEventsHead">${icon('group',13)}<strong>团队协作事件</strong><span>${events.length} 条</span></div>${relStrip}${list}</div>`
+}
+function renderBrowseSource(t,compact=false){
+ if(t?.browse?.status==='failed'||t?.browse?.status==='skipped')return ''
+ const items=normalizeTaskBrowse(t?.browse)
+ if(!items.length)return ''
+ if(compact){
+  return `<details class="assigned browseFold" open><summary>页面来源（${items.length}）</summary>${items.map(b=>{
+   const title=b.title||b.url||'真实网页'
+   const link=b.safeUrl?`<a class="browseSourceLink" href="${esc(b.safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(b.url)}</a>`:b.url?`<code>${esc(b.url)}</code>`:''
+   return `<p><b>${esc(title)}</b>${link?'<br>'+link:''}${b.text?'<br><small>'+esc(b.text.slice(0,120))+(b.text.length>120?'…':'')+'</small>':''}</p>`
+  }).join('')}</details>`
+ }
+ return items.map(b=>{
+  const title=b.title||b.url||'已读取网页'
+  const linkHtml=b.safeUrl
+   ?`<a class="browseSourceLink" href="${esc(b.safeUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(b.url)}">${esc(b.url)}</a>`
+   :b.url?`<code class="browseSourceUrl">${esc(b.url)}</code>`:''
+  const bodyLen=b.text.length
+  const preview=bodyLen>220?b.text.slice(0,220)+'…':b.text
+  const fullClip=bodyLen>12000?b.text.slice(0,12000)+'\n…（已按 12,000 字截断展示）':b.text
+  const textHtml=bodyLen>220
+   ?`<div class="browseSourceText">${esc(preview)}</div><details class="browseTextFold"><summary>展开页面正文（${bodyLen.toLocaleString()} 字）</summary><pre>${esc(fullClip)}</pre></details>`
+   :bodyLen?`<div class="browseSourceText">${esc(b.text)}</div>`:''
+  return `<div class="browseSourceCard"><div class="browseSourceHead">${icon('globe',14)}<span class="browseBadge">真实页面来源</span><strong>${esc(title)}</strong>${linkHtml}</div>${textHtml}</div>`
+ }).join('')
+}
+function renderAnswerHistory(t,compact=false){
+ const items=normalizeTaskAnswers(t?.answers)
+ if(!items.length)return ''
+ const formatAnswer=ans=>{
+  const href=safeHttpUrl(ans)
+  return href?`<a class="browseSourceLink" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(ans)}</a>`:esc(ans)
+ }
+ const rows=items.map(a=>{
+  const who=names[a.agent]||a.agent||'成员'
+  const ts=a.at?`<time>${time(a.at)}</time>`:''
+  return `<div class="answerHistItem">${a.prompt?`<div class="answerHistQ"><span>${esc(who)} 问：</span>${esc(a.prompt)}${ts}</div>`:''}<div class="answerHistA"><span class="tag done">你的回答</span><span>${formatAnswer(a.answer)}</span>${!a.prompt?ts:''}</div></div>`
+ }).join('')
+ if(compact)return `<details class="assigned answerHistoryFold" open><summary>已回答记录（${items.length}）</summary>${rows}</details>`
+ if(items.length>3){
+  return `<details class="techFold answerHistory" open><summary>已回答（${items.length} 条）</summary>${rows}</details>`
+ }
+ return `<div class="answerHistory"><div class="answerHistoryHead">${icon('check',13)}<strong>已回答</strong><span>${items.length} 条</span></div>${rows}</div>`
+}
+function renderQuestionCard(t){
+ if(t.status!=='question')return ''
+ const q=normalizeTaskQuestion(t.question)
+ if(!q)return ''
+ const qKey=questionDraftKey(project.id,t.id,q.id)
+ const qSt=getQuestionState(project.id,t.id,q.id)
+ const submitting=qSt.submitting===true
+ const whoName=names[q.agent]||q.agent||'工作台'
+ const whoAv=q.agent&&names[q.agent]?avatar(q.agent):`<span class="avatar dhwork">${icon('question',16)}</span>`
+ const showDiscussFallback=needsDiscussOnlyFallback(q)
+ const optButtons=q.options.map((opt,idx)=>{
+  if(q.kind==='url'&&opt.startsWith('粘贴'))return ''
+  const picking=submitting&&qSt.chosenOption===opt
+  return `<button type="button" class="questionOptBtn${picking?' picking':''}" data-action="answerOption" data-task="${esc(t.id)}" data-qid="${esc(q.id)}" data-idx="${idx}"${submitting?' disabled':''}>${picking?'提交中…':esc(opt)}</button>`
+ }).join('')
+ const discussBtn=showDiscussFallback
+  ?`<button type="button" class="questionOptBtn subtle${submitting&&qSt.chosenOption==='仅讨论'?' picking':''}" data-action="answerDiscussOnly" data-task="${esc(t.id)}" data-qid="${esc(q.id)}"${submitting?' disabled':''}>${submitting&&qSt.chosenOption==='仅讨论'?'提交中…':'仅讨论（不读网页）'}</button>`
+  :''
+ const showInput=q.allowText||q.kind==='url'||!q.options.length
+ const placeholder=q.kind==='url'?'粘贴完整网址，如 https://…':'输入你的回答，按回车发送…'
+ const draftVal=qSt.draft||''
+ const inputRow=showInput
+  ?`<div class="questionInputRow">
+   <input type="text"${q.kind==='url'?' inputmode="url"':''} class="questionInput" data-q-input="${esc(qKey)}" data-task="${esc(t.id)}" data-qid="${esc(q.id)}" value="${esc(draftVal)}" maxlength="2000" placeholder="${esc(placeholder)}" aria-label="输入你的回答" autocomplete="off"${q.kind==='url'?' spellcheck="false"':''}${submitting?' disabled':''}>
+   <button type="button" class="primary questionSendBtn" data-action="answerText" data-task="${esc(t.id)}" data-qid="${esc(q.id)}"${submitting||!draftVal.trim()?' disabled':''}>${submitting&&!qSt.chosenOption?'提交中…':'发送回答'}</button>
+  </div>`
+  :''
+ const hasOpts=Boolean(optButtons||discussBtn)
+ const footHint=submitting?'正在提交回答，请勿重复操作…':q.kind==='url'?'输入网址后按回车继续浏览':hasOpts&&showInput?'点击选项即可继续，也可以自己填写':hasOpts?'点选一个选项立即提交':'输入回答后按回车发送'
+ return `<section class="questionCard" data-q-key="${esc(qKey)}" aria-label="等你回答">
+  <div class="questionHead">${whoAv}<strong>${esc(whoName)}</strong><span class="tag question">等你回答</span>${q.kind==='url'?'<span class="questionKindTag">网页或仅讨论</span>':''}${q.at?`<time>${time(q.at)}</time>`:''}</div>
+  <div class="questionPrompt">${rich(q.prompt)}</div>
+  ${hasOpts?`<div class="questionOptions" role="group" aria-label="快捷选项">${optButtons}${discussBtn}</div>`:''}
+  ${inputRow}
+  ${qSt.error?`<div class="problem questionError">${esc(qSt.error)}</div>`:''}
+  <div class="questionFoot"><span>${footHint}</span></div>
+ </section>`
+}
+function focusQuestionCard(taskId){
+ const card=document.querySelector('#job-'+CSS.escape(taskId)+' .questionCard')
+ if(!card)return
+ card.scrollIntoView({block:'nearest',behavior:'smooth'})
+ const target=card.querySelector('.questionInput:not(:disabled)')||card.querySelector('.questionOptBtn:not(:disabled)')
+ target?.focus({preventScroll:true})
+}
+async function submitQuestionAnswer(taskId,questionId,rawAnswer,sourceKind='text',chosenLabel=''){
+ if(!project)return
+ if(offline){toast('工作台离线，暂无法发送回答');return}
+ const pid=project.id
+ const t=taskBy(taskId)
+ const q=t?.status==='question'?normalizeTaskQuestion(t.question):null
+ if(!t||!q||q.id!==questionId){
+  clearQuestionState(pid,taskId,questionId)
+  toast('该问题已过期或已处理，无需重复提交。')
+  await refresh(true)
+  return
+ }
+ const qSt=getQuestionState(pid,taskId,questionId)
+ if(qSt.submitting)return
+ const answer=String(rawAnswer??'').trim()
+ if(!answer){
+  qSt.error='请先选择一个选项或输入回答内容。'
+  draw(false)
+  focusQuestionCard(taskId)
+  return
+ }
+ if(answer.length>2000){
+  qSt.error='回答内容请控制在 2000 字以内。'
+  draw(false)
+  return
+ }
+ qSt.submitting=true
+ qSt.error=''
+ qSt.chosenOption=sourceKind==='option'?(chosenLabel||answer):''
+ // Immediately lock controls in the DOM to prevent rapid duplicate clicks before re-render.
+ const qKey=questionDraftKey(pid,taskId,questionId)
+ const liveCard=document.querySelector('.questionCard[data-q-key="'+CSS.escape(qKey)+'"]')
+ if(liveCard){
+  for(const ctrl of liveCard.querySelectorAll('button, input'))ctrl.disabled=true
+ }
+ draw(false)
+ try{
+  await action({action:'answerQuestion',task:taskId,questionId,answer})
+  clearQuestionState(pid,taskId,questionId)
+  if(project.id!==pid)return
+  selected=taskId;tab='detail'
+  await refresh(true)
+  toast('已发送回答，任务继续推进')
+ }catch(err){
+  // Preserve user draft on failure so text/URL input is never lost.
+  qSt.submitting=false
+  qSt.chosenOption=''
+  qSt.error=err?.message||'提交回答失败，请重试'
+  if(sourceKind==='text')setQuestionDraft(pid,taskId,questionId,rawAnswer)
+  toast(qSt.error)
+  draw(false)
+  if(/过期|重复|已回答|失效|已处理|不存在/.test(qSt.error))await refresh(true)
+ }
 }
 function renderTaskMetrics(t){
  if(!t||t.mode==='external')return ''
@@ -668,6 +937,7 @@ function actions(t){
  const a=(name,label,glyph='',cls='minor')=>act(name,label,(glyph?icon(glyph,14):'')+label,cls,t.id)
  if(t.imported)return a('continueGroup','接着讨论','relay')
  if(t.mode==='external')return t.status==='waiting'?(state.grokReady&&t.lead==='grokbot'&&!t.delivery?a('postBrief','发送至 Routine','send'):'')+(!t.delivery||t.delivery==='declined'?a('brief','复制交接单','copy'):'')+a('receive','回填结果','edit','primary')+a('stop','停止跟进'):(t.status==='done'?a('handoff','交给队友','relay'):'')
+ if(t.status==='question')return a('stop','停止','stop','minor danger')
  if(['running','queued'].includes(t.status))return a('stop','停止','stop','minor danger')
  if(t.status==='approval')return a('review',isAutoLike(t)?'审阅并整批写回':t.engineering?'审阅并写回':'审阅草稿','edit','primary')+a('revise','返工','back')
  if(t.room!=='group')return ['failed','stopped','interrupted'].includes(t.status)?a('retry','重新发送','back'):''
@@ -856,7 +1126,8 @@ function renderVisualDock(){
  if(promptEl&&document.activeElement!==promptEl&&promptEl.value!==st.prompt)promptEl.value=st.prompt
  const plug=pluginState()
  const plugNote=plug.mode==='manual'&&plug.skills.length?' · 已选 '+plug.skills.length+' 个插件':plug.mode==='none'?' · 本次不用插件':''
- const memberOpts=cur=>members.map(m=>`<option value="${m}"${m===cur?' selected':''}>${names[m]}</option>`).join('')
+ const leadOpts=cur=>COUNCIL_MEMBERS.map(m=>`<option value="${m}"${m===cur?' selected':''}>${names[m]}${m==='claude'?'（仅执行）':''}</option>`).join('')
+ const peerOpts=cur=>COUNCIL_MEMBERS.map(m=>`<option value="${m}"${m===cur?' selected':''}>${names[m]}</option>`).join('')
  const strict=st.strict===true
  const actionBar=$('#visualActionBar')
  // Per-project opt-in strict check toggle (defaults off) showing current status and covered checks.
@@ -864,7 +1135,7 @@ function renderVisualDock(){
   <div class="visualMetaRow">
    ${vibe
     ?`<span>默认由 ${names[st.lead]} 主开发、${names[st.peer]} 复核，副本改完自动截图验收，你确认后才写回${esc(plugNote)}</span>`
-    :`<label>主开发 <select id="visualLeadSelect">${memberOpts(st.lead)}</select></label><label>复核 <select id="visualPeerSelect">${memberOpts(st.peer)}</select></label><span>隔离副本修改 + Ego 验收${esc(plugNote)}</span>`}
+    :`<label>主开发 <select id="visualLeadSelect">${leadOpts(st.lead)}</select></label><label>复核 <select id="visualPeerSelect">${peerOpts(st.peer)}</select></label><span>隔离副本修改 + Ego 验收${esc(plugNote)}</span>`}
   </div>
   <div class="visualMetaRow visualStrictRow" style="margin:6px 0">
    <label class="autoCheck"><input type="checkbox" id="visualStrictCheck" ${strict?'checked':''}>严格验收</label>
@@ -931,7 +1202,7 @@ async function submitVisual(overrideText){
  const rawEntry=(st.entry||'').trim()
  const entry=fw.isNext?rawEntry:(rawEntry||'index.html')
  const vLead=st.lead||'antigravity'
- const vPeer=st.peer&&st.peer!==vLead?st.peer:(vLead==='cursor'?'antigravity':'cursor')
+ const vPeer=pickPeerAgent(vLead,st.peer,state?.available)
  const plugSel=pluginState()
  const pluginSelection=plugSel.mode==='none'
   ?{mode:'none',skills:[]}
@@ -1024,7 +1295,8 @@ function vibeCard(t){
  const verifyText=auto
   ?(verifyParts.length?verifyParts.join('；'):t.status==='failed'?vibeErrorSummary(t,t.error||'未完成自动验证'):t.status==='running'?'等待完成改动后在临时副本自动验证…':'尚未运行自动验证')
   :(t.validation||(t.status==='failed'?vibeErrorSummary(t,t.error||'未通过检查'):'等待复核'))
- const nextStep=t.status==='approval'?(project.workspaceInfo?.previewReady?'可先在临时副本构建并启动本地预览核对效果，再点「审阅并整批写回」正式生效。':'请核对变更说明与验证结果，确认后才会写入原工程。')
+ const nextStep=t.status==='question'?'成员正在等你回答下方问题，点选一个选项或输入回答后继续；也可点击「停止」取消。'
+  :t.status==='approval'?(project.workspaceInfo?.previewReady?'可先在临时副本构建并启动本地预览核对效果，再点「审阅并整批写回」正式生效。':'请核对变更说明与验证结果，确认后才会写入原工程。')
   :t.status==='failed'?'原工程未被修改。请查看下方真实失败原因，调整目标后点击「重新派发」。'
   :auto?.written&&!auto.undone?'已应用到工程，如有异常可随时点击「撤回整批写回」。'
   :auto?.undone?'已整批撤回，原工程已恢复。'
@@ -1041,7 +1313,8 @@ function vibeCard(t){
    testing:'正在临时副本运行自动验证',
    verifying:'正在临时副本运行页面截图与交互验收',
    reviewing:'正在由队友复核候选改动与验证结果',
-   revising:'根据验证或复核反馈自动修正中'
+   revising:'根据验证或复核反馈自动修正中',
+   question:'暂停等待你回答问题后继续（原工程未变）'
   }
   const progressText=auto
    ?(stageDesc[auto.phase]||(statuses[t.status]+'（未产生可写回改动，原工程未变）'))
@@ -1072,6 +1345,23 @@ function vibeCard(t){
   ${pathFold}
  </div>`
 }
+function taskRenderSig(t,vibe){
+ const q=t.status==='question'?normalizeTaskQuestion(t.question):null
+ const qSt=q?getQuestionState(project.id,t.id,q.id):null
+ const br=extractBranchRecord(t,branchRecords,project?.id)
+ const browseItems=normalizeTaskBrowse(t.browse)
+ return JSON.stringify([
+  vibe?1:0,t.status,t.end||0,t.error||'',t.stale?1:0,t.draft?t.draft.length:0,t.written||0,t.undone||0,t.applied||0,t.picture?1:0,t.delivery||'',t.validation||'',
+  (t.runs||[]).map(r=>[r.id,r.status,r.end||0,r.answer?r.answer.length:0,r.activity?.length||0,r.handoff?'1':'0',answerOpen.get(r.id)?1:0,traceOpen.get(r.id)??'']),
+  q?[q.id,q.agent,q.prompt,q.kind,q.allowText,q.options.length,qSt?.submitting?1:0,qSt?.chosenOption||'',qSt?.error||'']:null,
+  (t.answers||[]).length,
+  browseItems.map(b=>[b.url,b.title,b.text.length]),
+  (t.teamEvents||[]).length,
+  t.autonomous?[t.autonomous.phase||'',t.autonomous.revisions||0,t.autonomous.changes?.length||0,t.autonomous.lastTest?.summary||'',t.autonomous.pageVerification?.summary||'',t.autonomous.sharedLedger?.length||0,t.autonomous.written||0,t.autonomous.undone||0]:null,
+  br?[br.branch,br.rolledBack?1:0]:null,
+  errorOpen.get(t.id)?1:0
+ ])
+}
 function timeline(t,i){
  const dm=t.room!=='group',vibe=isVibe()
  const target=engTarget(t),fullTarget=engPath(t,true)
@@ -1082,7 +1372,10 @@ function timeline(t,i){
  const autoState=auto?(auto.undone?'已整批撤回 · '+when(auto.undone):auto.written?'已整批写回 · '+when(auto.written):autoPhases[auto.phase]||statuses[t.status]):''
  const runnerTag=auto?.testSuite?.runner==='pnpm-vitest'?'Vitest / pnpm':'node --test'
  const autoSkills=t.plugins?.skills||[]
- return `<article id="job-${t.id}">
+ const hasActiveRun=t.runs.some(r=>r.status==='running')
+ const resumedWaiting=t.status==='running'&&!hasActiveRun&&Array.isArray(t.answers)&&t.answers.length>0
+ const sig=taskRenderSig(t,vibe)
+ return `<article id="job-${t.id}" data-sig="${esc(sig)}">
  <div class="jobline">${act('select','查看此任务',icon((modes[t.mode]||external)[2],14)+' '+(modes[t.mode]||external)[0]+(auto?' · '+esc(repoName(t.workspace)):target?' · '+esc(target.name):t.version?' · v'+t.version:'')+(t.parent?' · 接续':'')+' '+icon('right',13),'jobtitle',t.id)}${badge(t)}<time>${when(t.at)}</time></div>
  ${t.refs?.length?'<div class="sentRefs">'+t.refs.map((v,i)=>act('refHistory','查看引用 '+v.name,(v.kind==='skill'?'/ ':'@ ')+esc(v.name),'chipName',t.id+':'+i)).join('')+'</div>':''}
  ${autoSkills.length?`<div class="pluginStrip">${icon('layers',12)}<span>本轮生效指南：${autoSkills.map(s=>esc(s.label||s.name)+'（'+(s.source==='selected'?'手动插件':s.source==='manual'?'手动引用':'自动')+'）').join('、')}</span></div>`:t.plugins?.mode==='none'?'<div class="pluginStrip mutedStrip">'+icon('layers',12)+'<span>本轮已关闭插件注入</span></div>':''}
@@ -1091,12 +1384,16 @@ function timeline(t,i){
  ${auto&&!vibe?`<div class="engTarget autoTarget" title="${esc(t.workspace||'')}">${icon(t.mode==='visual'?'target':'terminal',14)}<span class="engTargetPath"><strong>${esc(repoName(t.workspace))}${t.visual?.entry?' · '+esc(t.visual.entry):''}</strong><small>${esc(autoState)} · 探索 ${auto.explored?.length||0} 文件 · 修订 ${auto.revisions||0}/${auto.maxRevisions??2}${t.mode==='visual'?' · 页面验收':' · '+esc(runnerTag)}</small></span></div>`:''}
  ${target&&!vibe?`<div class="engTarget" title="${esc(fullTarget)}">${icon('code',14)}<span class="engTargetPath"><strong>${esc(target.name)}</strong><small>${esc(repoName(t.engineering))} · ${esc(engState)}</small></span></div>`:''}
  <div class="mine"><div>${t.imported?'<strong>工程回执 · 已同步</strong><br>':''}${rich(t.text)}</div></div>
+ ${renderBrowseSource(t)}
+ ${renderAnswerHistory(t)}
  ${t.runs.map((r,j)=>`<section class="reply">
  ${avatar(r.agent)}<div><div class="who"><strong>${names[r.agent]}</strong>${r.agent==='claude'?'<span class="model">DeepSeek</span>':''} <small>${esc(r.role)}</small><time>${time(r.start)}</time></div>
  ${t.mode==='external'?'':vibe?'<details class="techFold"><summary>展开执行过程 · '+duration(r)+'</summary>'+trace(r,false,t)+'</details>':trace(r,false,t)}
  ${r.answer?`${renderAnswer(r,vibe)}<div class="replytools">${act('copy','复制',icon('copy',13)+'复制','textbtn',r.id)}${dm?act('share','转入项目群',icon('relay',14)+'转入项目群','textbtn',r.id):''}</div>`:r.status==='running'?'':'<small>'+statuses[r.status]+'</small>'}
  ${r.handoff?`<div class="transfer">${icon('arrow',15)}<div><b>交给 ${names[t.peer]}</b>${esc(r.handoff)}</div></div>`:''}
  </div></section>`).join('')}
+ ${renderQuestionCard(t)}
+ ${resumedWaiting?'<div class="typing"><i></i><i></i><i></i>已收到回答，正在继续推进…</div>':''}
  ${t.picture&&t.status==='done'?`<div class="art"><img src="${pictureURL(t)}" alt="Codex 生成的图片" loading="lazy">${act('savePicture','下载图片',icon('download',15)+'下载 PNG','minor',t.id)}</div>`:''}
  ${t.status==='queued'?'<p class="quiet">正在排队，上一项处理完后自动开始。</p>':''}
  ${t.mode==='external'?'<p class="quiet">'+names[t.lead]+' · '+(delivery[t.delivery]||'手动交接，未自动发送或核验远端任务。')+(t.delivery?'。停止跟进只影响本机。':'')+'</p>':''}
@@ -1171,12 +1468,16 @@ function details(){
  ${metrics.durationMs!=null?'<div class="property">总耗时<span>'+(metrics.running&&t.start?'<span data-start="'+t.start+'">'+Math.max(0,Math.floor((Date.now()-t.start)/1000))+' 秒</span>':elapsed(metrics.durationMs))+'</span></div>':''}
  ${t.parent?act('select','查看来源任务',icon('back',14)+'返回上次任务','textbtn',t.parent):''}
  </div>
+ ${t.status==='question'&&normalizeTaskQuestion(t.question)?`<div class="block"><h4>等你回答</h4><p class="quiet" style="margin:0 0 8px">${esc(names[t.question.agent]||t.question.agent||'成员')}：${esc(normalizeTaskQuestion(t.question).prompt.slice(0,120))}</p>${act('focusQuestion','定位到回答卡片',icon('question',14)+'去回答','primary',t.id)}</div>`:''}
  <div class="block"><h4>执行记录 <span>${finished} / ${total}</span></h4>
  <div class="steps">${t.runs.map((r,i)=>`<button class="step ${r.status}" data-action="log" data-id="${r.id}">
  <span class="stepicon">${icon(r.status==='done'?'check':r.status==='running'?'clock':'close',13)}</span>
  <span><strong>${names[r.agent]}</strong><small>${esc(r.role)} · ${r.end?duration(r):currentPhase(r)+' · '+duration(r)}</small></span>${icon('right',14)}</button>`).join('')}
  ${t.status==='queued'?'<p class="quiet">等待上一项完成</p>':''}
+ ${t.status==='question'?'<p class="quiet">暂停等待你的回答，回答后继续执行</p>':''}
  </div>
+ ${renderBrowseSource(t,true)}
+ ${renderAnswerHistory(t,true)}
  ${renderTeamEvents(t,false,true)}
  ${auto?.explored?.length?'<details class="assigned"><summary>已探索文件（'+auto.explored.length+'）</summary>'+auto.explored.map(f=>'<p><code>'+esc(f)+'</code></p>').join('')+'</details>':''}
  ${auto?.testSuite?.files?.length?'<details class="assigned"><summary>基准测试（'+auto.testSuite.files.length+'）</summary>'+auto.testSuite.files.map(f=>'<p><code>'+esc(f)+'</code></p>').join('')+'</details>':''}
@@ -1198,12 +1499,53 @@ function panel(){
  <div class="content">${tab==='file'?filePanel():details()}</div>`
  el.querySelector('.content').scrollTop=pos
 }
+// Patch #feed without detaching an article holding live focus or IME input.
+function patchFeed(html){
+ const feedEl=$('#feed')
+ if(!feedEl)return
+ const activeEl=document.activeElement
+ const insideFeed=Boolean(activeEl&&feedEl.contains(activeEl))
+ const keepArticle=insideFeed?activeEl.closest('article[id]'):null
+ const focusQ=insideFeed&&activeEl.classList?.contains('questionInput')
+  ?{key:activeEl.dataset.qInput||'',val:activeEl.value,start:activeEl.selectionStart,end:activeEl.selectionEnd,dir:activeEl.selectionDirection||'none'}
+  :null
+ if(!keepArticle||!tasks().length){
+  feedEl.innerHTML=html
+  return
+ }
+ const tpl=document.createElement('template')
+ tpl.innerHTML=html
+ const nextNodes=Array.from(tpl.content.children)
+ const keepIdx=nextNodes.findIndex(el=>el.id===keepArticle.id)
+ if(keepIdx===-1){
+  feedEl.innerHTML=html
+  return
+ }
+ const nextKeep=nextNodes[keepIdx]
+ while(keepArticle.previousSibling)keepArticle.previousSibling.remove()
+ while(keepArticle.nextSibling)keepArticle.nextSibling.remove()
+ for(let i=0;i<keepIdx;i++)feedEl.insertBefore(nextNodes[i],keepArticle)
+ for(let i=keepIdx+1;i<nextNodes.length;i++)feedEl.appendChild(nextNodes[i])
+ if(keepArticle.dataset.sig!==nextKeep.dataset.sig){
+  keepArticle.replaceWith(nextKeep)
+  if(focusQ?.key){
+   const restored=nextKeep.querySelector('.questionInput[data-q-input="'+CSS.escape(focusQ.key)+'"]')
+   if(restored&&!restored.disabled){
+    if(restored.value!==focusQ.val)restored.value=focusQ.val
+    restored.focus({preventScroll:true})
+    try{restored.setSelectionRange(focusQ.start,focusQ.end,focusQ.dir)}catch{}
+   }
+  }
+ }
+}
 function draw(scroll=false){
  document.body.classList.toggle('vibeMode',isVibe())
  const box=$('#thread'),pos=box.scrollTop
  const end=pos+box.clientHeight>box.scrollHeight-100
+ const typingQuestion=Boolean(document.activeElement?.classList?.contains('questionInput'))
  navigation();panel();tools();route();renderVisualDock()
- $('#feed').innerHTML=tasks().length?tasks().map(timeline).join(''):empty()
+ patchFeed(tasks().length?tasks().map(timeline).join(''):empty())
+ const waitingQuestion=project.tasks.find(t=>t.status==='question'&&normalizeTaskQuestion(t.question))
  const waiting=project.tasks.find(t=>t.status==='approval')
  const diagSummary=state.diagnosticsSummary
  const diagBanner=diagSummary?.status==='needs_attention'&&!diagDismissed&&localStorage.getItem('agenthub.diagSeen.'+APP_VERSION)!=='1'
@@ -1218,9 +1560,16 @@ function draw(scroll=false){
   ?`<div class="previewBanner building">${icon('clock',15)}<span>正在临时副本构建工作区，构建完成后将启动本地 ${project.preview.target==='vue'?'Vue':'React'} 预览（不改动原工程）…</span>${act('stopPreview','取消构建并停止预览','停止预览','textbtn danger')}</div>`
   :project.preview?.status==='running'
   ?`<div class="previewBanner">${icon('laptop',15)}<span>本地 ${project.preview.target==='vue'?'Vue':'React'} 预览运行中：<code>${esc(project.preview.url)}</code>${project.preview.taskId?'（含候选改动）':''}${project.preview.built?' · 已完成副本构建':''}</span>${act('showWorkspaceTools','查看预览回执','查看详情','textbtn')}${act('stopPreview','停止本地预览','停止预览','textbtn danger')}</div>`:''
- $('#actionHint').innerHTML=diagBanner+artBanner+prev+(waiting?act('review',waiting.mode==='visual'?'有一项点选预览改动待你批准整批写回':waiting.mode==='autonomous'?'有一项自主开发改动待你批准整批写回':waiting.engineering?'有一项工程改动待你批准写回':'有一项草稿待你确认',icon('inbox')+(waiting.mode==='visual'?'有一项点选预览改动（'+(waiting.autonomous?.changes?.length||0)+' 个文件）待批准整批写回':waiting.mode==='autonomous'?'有一项自主开发改动（'+(waiting.autonomous?.changes?.length||0)+' 个文件）待批准整批写回':waiting.engineering?'有一项工程改动（'+esc(engTarget(waiting)?.name||'文件')+'）待批准写回':'有一份文件草稿待确认') +' <strong>立即审阅 →</strong>','hint',waiting.id):'')
+ const qHint=waitingQuestion?(()=>{
+  const q=normalizeTaskQuestion(waitingQuestion.question)
+  const who=names[q.agent]||q.agent||'成员'
+  const shortQ=q.prompt.length>38?q.prompt.slice(0,38)+'…':q.prompt
+  return act('focusQuestion','去回答 '+who+' 的提问',icon('question')+'<span>'+esc(who)+' 等你回答：'+esc(shortQ)+'</span> <strong>去回答 →</strong>','hint questionHint',waitingQuestion.id)
+ })():''
+ const approvalHint=waiting?act('review',waiting.mode==='visual'?'有一项点选预览改动待你批准整批写回':waiting.mode==='autonomous'?'有一项自主开发改动待你批准整批写回':waiting.engineering?'有一项工程改动待你批准写回':'有一项草稿待你确认',icon('inbox')+(waiting.mode==='visual'?'有一项点选预览改动（'+(waiting.autonomous?.changes?.length||0)+' 个文件）待批准整批写回':waiting.mode==='autonomous'?'有一项自主开发改动（'+(waiting.autonomous?.changes?.length||0)+' 个文件）待批准整批写回':waiting.engineering?'有一项工程改动（'+esc(engTarget(waiting)?.name||'文件')+'）待批准写回':'有一份文件草稿待确认') +' <strong>立即审阅 →</strong>','hint',waiting.id):''
+ $('#actionHint').innerHTML=diagBanner+artBanner+prev+qHint+approvalHint
  if(typeof window.renderVctEmbed==='function')window.renderVctEmbed(project)
- box.scrollTop=end||scroll?box.scrollHeight:pos
+ box.scrollTop=(!typingQuestion&&(end||scroll))?box.scrollHeight:pos
 }
 function showLog(r){
   const pos=dialog.open?dialog.scrollTop:0
@@ -1305,24 +1654,26 @@ function showAutoTests(forSubmit=false){
    <div class="engPath currentWs">${esc(project.workspace||'')}</div>
    ${sel.available.length?`<div class="autoTestList">${sel.available.map(f=>`<label class="checkbox"><input type="checkbox" name="autoTestFile" value="${esc(f)}" ${sel.files.includes(f)?'checked':''}><code>${esc(f)}</code></label>`).join('')}</div>`:'<p class="problem">未在已关联工程中发现可用测试文件（test/*.[cm]js 或 *.test.[cm]js）。</p>'}`
  }
- const memberOpts=cur=>members.map(m=>`<option value="${m}"${m===cur?' selected':''}>${names[m]}</option>`).join('')
+ const workerOpts=cur=>[...COUNCIL_MEMBERS,'claude'].map(m=>`<option value="${m}"${m===cur?' selected':''}>${names[m]}${m==='claude'?'（仅执行）':''}</option>`).join('')
+ const reviewerOpts=cur=>COUNCIL_MEMBERS.map(m=>`<option value="${m}"${m===cur?' selected':''}>${names[m]}</option>`).join('')
+ const safeReviewPeer=pickPeerAgent(pd.workers[0].agent,pd.peer||peer,state?.available,[pd.workers[1].agent])
  const parallelSection=`<div class="autoOptCard">
   <label class="checkbox"><input type="checkbox" id="optParallelDev" ${pd.enabled?'checked':''}><strong>并行双人开发（2 位独立 CLI 同时改不同文件 + 第 3 人独立复核）</strong></label>
   <div id="parallelDevBox"${pd.enabled?'':' hidden'}>
    <p class="quiet">合并前自动检查文件越界与冲突，返工自动共享上轮真实成果并允许未出错的一方沿用已通过改动，无需人工接力。</p>
    <div class="parallelGrid">
     <div class="parallelWorker">
-     <label>开发成员 1 <select id="pw0Agent">${memberOpts(pd.workers[0].agent)}</select></label>
+     <label>开发成员 1 <select id="pw0Agent">${workerOpts(pd.workers[0].agent)}</select></label>
      <label>任务分工 1 <input id="pw0Scope" type="text" maxlength="500" value="${esc(pd.workers[0].scope||'')}" placeholder="例如：更新调优面板按钮与交互"></label>
      <label>归属文件（逗号分隔，可选）<input id="pw0Files" type="text" value="${esc((pd.workers[0].files||[]).join(', '))}" placeholder="packages/overlay/src/index.ts"></label>
     </div>
     <div class="parallelWorker">
-     <label>开发成员 2 <select id="pw1Agent">${memberOpts(pd.workers[1].agent)}</select></label>
+     <label>开发成员 2 <select id="pw1Agent">${workerOpts(pd.workers[1].agent)}</select></label>
      <label>任务分工 2 <input id="pw1Scope" type="text" maxlength="500" value="${esc(pd.workers[1].scope||'')}" placeholder="例如：实现字号步长工具模块"></label>
      <label>归属文件（逗号分隔，可选）<input id="pw1Files" type="text" value="${esc((pd.workers[1].files||[]).join(', '))}" placeholder="packages/overlay/src/quickSize.ts"></label>
     </div>
    </div>
-   <label>独立第 3 人复核 <select id="pwPeer">${memberOpts(pd.peer||peer)}</select></label>
+   <label>独立第 3 人复核 <select id="pwPeer">${reviewerOpts(safeReviewPeer)}</select></label>
   </div>
  </div>`
  const pageSection=isPnpm&&wi?.vitestReady?`<div class="autoOptCard">
@@ -1371,7 +1722,7 @@ function showPlugins(){
   ${grouped||'<p class="quiet">当前本机未发现白名单内的私有技能目录。</p>'}
   <h4>推荐项目分工方向 ${act('roster','打开项目分工设置','去分工设置','textbtn')}</h4>
   <div class="compareBox">
-   ${members.map(a=>`<div class="compareItem"><div class="compareItemHead">${avatar(a)}<strong>${esc(names[a])}</strong><small>${esc(source[a])}</small></div><div>${esc(prefs[a]||'')}</div></div>`).join('')}
+   ${members.map(a=>`<div class="compareItem"><div class="compareItemHead">${avatar(a)}<strong>${esc(names[a])}</strong><small>${esc(source[a])}</small>${a==='claude'?'<span class="roleHintTag">仅执行</span>':''}</div><div>${esc(a==='claude'?defaultRoleFocus.claude:(prefs[a]||''))}</div></div>`).join('')}
   </div>
   <h4>生图方案对照（Nano Banana 3 与 GPT 2.6）</h4>
   <div class="compareBox">
@@ -1407,6 +1758,8 @@ function clearProjectFileRefs(){
  }
 }
 function review(t){
+ // Never mistake a blocking user question for file/code approval.
+ if(t?.status==='question'){go(t);focusQuestionCard(t.id);return}
  if(isAutoLike(t)){
   const a=t.autonomous
   const hasFinal=Boolean(a?.changes?.length)
@@ -1487,11 +1840,12 @@ function roomChange(next,clear=true){
  input.value=drafts.get(draftKey())||''
  if(room==='group'){
   const last=tasks().findLast(t=>t.peer||t.mode==='team')
-  lead=last?.lead||'codex';peer=last?.peer||'claude'
-  if(peer===lead)peer=other(lead)
   const fallback=(last?.mode==='engineering'||last?.mode==='autonomous'||last?.mode==='visual')&&!project.workspace?'relay':last?.mode
   mode=isVibe()?((fallback==='autonomous'||fallback==='visual')&&project.workspace?fallback:'team'):(project.teamConfigured||onceTeams.has(project.id)?'team':fallback||(state.team?.projectId===project.id?'team':'relay'))
-  if(mode==='team')lead=roster().lead
+  const resolved=mode==='team'
+   ?{lead:roster().lead,peer:pickPeerAgent(roster().lead,last?.peer,state?.available)}
+   :resolveModeAgents({mode,lead:last?.lead,peer:last?.peer,available:state?.available})
+  lead=resolved.lead;peer=resolved.peer
  }
  dismiss();draw(true)
 }
@@ -1513,6 +1867,7 @@ async function submit(event,drawImage=false,confirmAutoOnce=false){
  if(menu==='references'){toast('请先选中引用，或按 Esc 关闭候选框再发送。');return}
  const isDM=room!=='group'
  const contents=input.value.trim()
+ if(!isDM&&mode==='team'&&!roster().lead){showRoster();toast('请先选择主持人，或私聊执行成员。');return}
  if(!drawImage&&!isDM&&(mode==='image'||(!['engineering','autonomous','visual'].includes(mode)&&/生图|生成一张.{0,8}图|画一张|出一张图/i.test(contents)&&!/(不要|禁止|无需|不必|暂不).{0,6}(生图|画|生成)/.test(contents)))){
    modal('让 Codex 生成图片？','<p>点击「确认生图」会调用本机 Codex CLI 内置生图工具（消耗账号额度）。</p><p class="quiet">生图方案对照：Nano Banana 3 与独立 GPT 2.6 接口未在本机工作台接入，绝不会假装调用；若想先对比 Nano Banana 3 与 GPT 2.6 提示词与构图方案，请点击「只发消息对比方案」。</p><textarea id="imageBrief" rows="4" maxlength="8000">'+esc(contents)+'</textarea>',act('close','返回编辑','返回编辑','minor')+(mode==='image'?'':act('plainSend','只发消息对比方案','只发消息对比方案','minor'))+act('drawImage','确认生图','确认生图','primary'))
    return
@@ -1556,6 +1911,10 @@ async function submit(event,drawImage=false,confirmAutoOnce=false){
  }
  const plugSel=pluginState()
  const plugPayload=plugSel.mode==='none'?{pluginSelection:{mode:'none',skills:[]}}:plugSel.mode==='manual'&&plugSel.skills.length?{pluginSelection:{mode:'manual',skills:[...plugSel.skills]}}:{}
+ if(!isDM&&drawImage!==true){
+  if(mode==='team'){lead=roster().lead}
+  else if(!(mode==='autonomous'&&autoPayload?.parallelDev?.enabled)){syncModeAgents(mode)}
+ }
  busy=true;updateSend();pop()
  const msg={id:project.id,action:'send',text:contents,mode:isDM?'chat':mode,room,lead:isDM?room:lead,peer,parent:ref?.id,refs:attached().map(v=>v.kind==='upload'?v:{kind:v.kind,name:v.name,hash:v.hash}),...(autoPayload||{}),...plugPayload}
  if(drawImage===true){msg.mode='image';msg.lead='codex';msg.confirmImage=true;delete msg.pluginSelection}
@@ -1605,7 +1964,13 @@ input.oninput=e=>{
  else if(!e?.isComposing)searchRefs()
  updateSend()
 }
-function insert(a,s){if(peer===a)peer=lead===a?other(a):lead;lead=a;input.value=s;tools();input.focus();input.setSelectionRange(s.length,s.length)}
+function insert(a,s){
+ if(room==='group'&&modeRequiresCouncilLead(mode)&&!isCouncilMember(a))mode='chat'
+ const prevLead=lead
+ lead=a
+ peer=pickPeerAgent(lead,peer===lead?prevLead:peer,state?.available)
+ input.value=s;tools();input.focus();input.setSelectionRange(s.length,s.length)
+}
 
 
 document.addEventListener('click',async e=>{
@@ -1614,9 +1979,32 @@ document.addEventListener('click',async e=>{
  if(!e.target.closest('#popover'))pop()
  if(!b||!project)return
  const a=b.dataset.action,id=b.dataset.id,t=taskBy(id),r=runBy(id)
- if(dialog.open&&['select','revise','handoff','room','openFile','project'].includes(a))dialog.close()
+ if(dialog.open&&['select','focusQuestion','revise','handoff','room','openFile','project'].includes(a))dialog.close()
  try{
  switch(a){
+ case 'answerOption':{
+  const tid=b.dataset.task,qid=b.dataset.qid,idx=Number(b.dataset.idx)
+  const q=normalizeTaskQuestion(taskBy(tid)?.question)
+  const opt=Number.isInteger(idx)&&q?q.options[idx]:''
+  if(tid&&qid&&opt)await submitQuestionAnswer(tid,qid,opt,'option',opt)
+  break
+ }
+ case 'answerDiscussOnly':{
+  const tid=b.dataset.task,qid=b.dataset.qid
+  if(tid&&qid)await submitQuestionAnswer(tid,qid,'仅讨论','option','仅讨论')
+  break
+ }
+ case 'answerText':{
+  const tid=b.dataset.task,qid=b.dataset.qid
+  const card=b.closest('.questionCard')
+  const field=card?.querySelector('.questionInput')
+  const val=field?field.value:getQuestionState(project.id,tid,qid).draft
+  if(tid&&qid)await submitQuestionAnswer(tid,qid,val,'text')
+  break
+ }
+ case 'focusQuestion':
+  if(t){go(t);focusQuestionCard(t.id)}
+  break
  case 'drawImage':case 'plainSend':
   if(!$('#imageBrief').value.trim())return $('#imageBrief').focus()
   input.value=$('#imageBrief').value;dialog.close();await submit(e,a==='drawImage'?true:'message');break
@@ -1631,19 +2019,20 @@ document.addEventListener('click',async e=>{
   await action({action:'projectSettings',userMode:id})
   await refresh(true)
   if(id==='vibe'&&room==='group'&&mode!=='team'&&mode!=='autonomous'&&mode!=='visual'){
-   mode='team';lead=roster().lead;tools()
+   mode='team';syncModeAgents(mode);tools()
   }
   toast(id==='vibe'?'已切换为 Vibe 爱好者模式（已保留当前输入）':'已切换为开发者模式');break
  case 'vibeMode':
   mode=id==='autonomous'?'autonomous':id==='visual'?'visual':'team'
-  if(mode==='team')lead=roster().lead
-  if(mode==='autonomous'){if(peer===lead)peer=other(lead);ensureCatalog()}
   if(mode==='visual'){
    const st=visualState()
    st.open=true;st.collapsed=false
-   lead=st.lead||'antigravity';peer=st.peer||'cursor'
+   lead=st.lead||'antigravity';peer=pickPeerAgent(lead,st.peer,state?.available)
    if(project.workspace)ensureCatalog()
    renderVisualDock();navigation()
+  }else{
+   syncModeAgents(mode)
+   if(mode==='autonomous')ensureCatalog()
   }
   pop();tools();(mode==='visual'?$('#visualEntryInput')||$('#visualPromptInput')||input:input).focus();break
  case 'toggleVisual':{
@@ -1652,10 +2041,11 @@ document.addEventListener('click',async e=>{
   st.open=!st.open
   if(st.open){
    st.collapsed=false
-   mode='visual';lead=st.lead||'antigravity';peer=st.peer||'cursor'
+   mode='visual';lead=st.lead||'antigravity';peer=pickPeerAgent(lead,st.peer,state?.available)
    if(project.workspace)ensureCatalog()
   }else if(mode==='visual'){
    mode=isVibe()?'team':'relay'
+   syncModeAgents(mode)
   }
   dismiss();navigation();tools();renderVisualDock()
   if(st.open)($('#visualEntryInput')||$('#visualPromptInput'))?.focus()
@@ -1664,7 +2054,7 @@ document.addEventListener('click',async e=>{
  case 'closeVisual':{
   const st=visualState()
   st.open=false
-  if(mode==='visual')mode=isVibe()?'team':'relay'
+  if(mode==='visual'){mode=isVibe()?'team':'relay';syncModeAgents(mode)}
   navigation();tools();renderVisualDock();break
  }
  case 'toggleVisualCanvas':{
@@ -1687,12 +2077,13 @@ document.addEventListener('click',async e=>{
  case 'applyRolePreset':{
   const prefs=project?.pluginStatus?.rolePreferences||defaultRoleFocus
   const leadSel=$('#leadChoice')
-  if(leadSel){leadSel.value='codex';leadSel.dispatchEvent(new Event('change'))}
+  const prefHost=pickHostAgent('',state?.available)
+  if(leadSel){leadSel.value=prefHost;leadSel.dispatchEvent(new Event('change'))}
   for(const m of members){
    const chk=dialog.querySelector('[data-agent="'+m+'"]')
    if(chk)chk.checked=true
    const inp=dialog.querySelector('[data-focus="'+m+'"]')
-   if(inp&&prefs[m])inp.value=prefs[m]
+   if(inp)inp.value=m==='claude'?defaultRoleFocus.claude:(prefs[m]||defaultRoleFocus[m]||'')
   }
   toast('已套用推荐分工方向，可调整后保存')
   break
@@ -1804,8 +2195,9 @@ document.addEventListener('click',async e=>{
   if(parEnabled){
    const w0a=$('#pw0Agent')?.value||'antigravity'
    const w1a=$('#pw1Agent')?.value||'codex'
-   const rv=$('#pwPeer')?.value||'claude'
+   const rv=$('#pwPeer')?.value||pickPeerAgent(w0a,'',state?.available,[w1a])
    if(w0a===w1a){showErr('两位并行开发成员不能相同。');break}
+   if(!isCouncilMember(rv)){showErr('独立复核成员仅支持 Cursor / Codex / Antigravity（DeepSeek 仅用于生产执行）。');break}
    if(rv===w0a||rv===w1a){showErr('独立复核成员不能与两位开发成员重复。');break}
    const f0=parseList($('#pw0Files')?.value),f1=parseList($('#pw1Files')?.value)
    const dup=f0.find(x=>f1.includes(x))
@@ -1869,7 +2261,7 @@ document.addEventListener('click',async e=>{
    dialog.close()
    if(a==='saveWorkspaceGo'||a==='saveWorkspaceAuto'){
     if(room!=='group')roomChange('group')
-    mode=a==='saveWorkspaceAuto'?'autonomous':'engineering';if(peer===lead)peer=other(lead)
+    mode=a==='saveWorkspaceAuto'?'autonomous':'engineering';syncModeAgents(mode)
     dismiss();draw();input.focus()
     if(a==='saveWorkspaceGo'&&!attached().some(v=>v.kind==='file'))searchRefs('@')
     if(a==='saveWorkspaceAuto')ensureCatalog()
@@ -1895,24 +2287,25 @@ document.addEventListener('click',async e=>{
   break
  case 'hidePanel':dismiss();document.body.classList.add('hiddenpanel');break
  case 'openFile':tab='file';openPanel();break
- case 'choosePeer':peer=id;pop();tools();input.focus();break
+ case 'choosePeer':if(isCouncilMember(id)&&id!==lead)peer=id;pop();tools();input.focus();break
  case 'peer':case 'mention':case 'modes':pop(choosing===a?'':a);break
  case 'lead':pop();insert(id,choosing==='typing'?input.value.slice(0,-1):input.value);break
  case 'mode':
   mode=id
-  if(mode==='team')lead=roster().lead
-  if(mode==='autonomous')ensureCatalog()
   if(mode==='visual'){
    const st=visualState()
    st.open=true;st.collapsed=false
-   lead=st.lead||'antigravity';peer=st.peer||'cursor'
+   lead=st.lead||'antigravity';peer=pickPeerAgent(lead,st.peer,state?.available)
    if(project.workspace)ensureCatalog()
    renderVisualDock();navigation()
+  }else{
+   syncModeAgents(mode)
+   if(mode==='autonomous')ensureCatalog()
   }
   pop();tools();input.focus();break
  case 'example':
   mode=id
-  if(mode==='team')lead=roster().lead
+  syncModeAgents(mode)
   if(mode==='autonomous')ensureCatalog()
   if(input.value.trim()){
    tools();input.focus()
@@ -1941,9 +2334,28 @@ document.addEventListener('click',async e=>{
   if(p!==project.id){library=null;lastWsCheck=null;artifactTextCache.clear();resetArtifactSelection(true);switching=true;await refresh(true,p);switching=false;if(project.id===p)roomChange('group',false)}
   break
  }
- case 'inbox':case 'all':{
-  const items=project.tasks.filter(x=>a==='all'||x.status==='approval').reverse()
-  modal(a==='all'?'全部任务':'待我确认',items.map(x=>act(a==='all'?'select':'review',titleFor(x),`<span class="taskdesc">${esc(titleFor(x))}<small>${x.mode==='visual'?'点选预览 · '+(x.visual?.entry||repoName(x.workspace)):x.mode==='autonomous'?'自主开发 · '+(x.autonomous?.changes?.length?x.autonomous.changes.length+' 个文件':repoName(x.workspace)):x.engineering&&engTarget(x)?'工程改动 · '+esc(engTarget(x).name):x.room==='group'?'项目协作':names[x.room]+' 私聊'} · ${when(x.at)}</small></span>${badge(x)}`,'menuitem',x.id)).join('')||'<div class="none">这里暂时没有任务</div>')
+ case 'inbox':{
+  const qItems=project.tasks.filter(x=>x.status==='question').reverse()
+  const aItems=project.tasks.filter(x=>x.status==='approval').reverse()
+  const renderInboxRow=(x,actName)=>{
+   const q=actName==='focusQuestion'?normalizeTaskQuestion(x.question):null
+   const sub=q
+    ?(names[q.agent]||q.agent||'成员')+' 提问：'+q.prompt.slice(0,48)+(q.prompt.length>48?'…':'')
+    :x.mode==='visual'?'点选预览 · '+(x.visual?.entry||repoName(x.workspace))
+    :x.mode==='autonomous'?'自主开发 · '+(x.autonomous?.changes?.length?x.autonomous.changes.length+' 个文件':repoName(x.workspace))
+    :x.engineering&&engTarget(x)?'工程改动 · '+engTarget(x).name
+    :x.room==='group'?'项目协作':names[x.room]+' 私聊'
+   return act(actName,titleFor(x),`<span class="taskdesc">${esc(titleFor(x))}<small>${esc(sub)} · ${when(x.at)}</small></span>${badge(x)}`,'menuitem',x.id)
+  }
+  const sections=[]
+  if(qItems.length)sections.push('<h4>等你回答 <span>'+qItems.length+'</span></h4>'+qItems.map(x=>renderInboxRow(x,'focusQuestion')).join(''))
+  if(aItems.length)sections.push('<h4>待审批写回 <span>'+aItems.length+'</span></h4>'+aItems.map(x=>renderInboxRow(x,'review')).join(''))
+  modal('待处理',sections.join('')||'<div class="none">当前没有待回答或待审批的任务</div>')
+  break
+ }
+ case 'all':{
+  const items=project.tasks.slice().reverse()
+  modal('全部任务',items.map(x=>act('select',titleFor(x),`<span class="taskdesc">${esc(titleFor(x))}<small>${x.mode==='visual'?'点选预览 · '+(x.visual?.entry||repoName(x.workspace)):x.mode==='autonomous'?'自主开发 · '+(x.autonomous?.changes?.length?x.autonomous.changes.length+' 个文件':repoName(x.workspace)):x.engineering&&engTarget(x)?'工程改动 · '+esc(engTarget(x).name):x.room==='group'?'项目协作':names[x.room]+' 私聊'} · ${when(x.at)}</small></span>${badge(x)}`,'menuitem',x.id)).join('')||'<div class="none">这里暂时没有任务</div>')
   break
  }
  case 'team':showTeam();break
@@ -2263,7 +2675,7 @@ document.addEventListener('click',async e=>{
    st.open=true;st.collapsed=false
    if(t.visual.entry)st.entry=t.visual.entry
    if(t.visual.pick)st.pick=structuredClone(t.visual.pick)
-   st.lead=t.lead||'antigravity';st.peer=t.peer||'cursor'
+   st.lead=t.lead||'antigravity';st.peer=pickPeerAgent(st.lead,t.peer,state?.available)
    st.prompt=a==='retry'?t.text:(st.prompt||'请根据上一版修订：')
    renderVisualDock()
   }
@@ -2272,19 +2684,22 @@ document.addEventListener('click',async e=>{
     runner:t.autonomous.testSuite.runner||'node-test',
     files:[...(t.autonomous.testSuite.files||[])],
     checks:{...(t.autonomous.testSuite.checks||{typecheck:false,build:false})},
-    parallelDev:t.autonomous.parallelDev?.enabled?{enabled:true,peer:t.peer||other(t.lead),workers:t.autonomous.parallelDev.workers.map(w=>({agent:w.agent,scope:w.scope||'',files:[...(w.files||[])]}))}:defaultParallelCfg(),
+    parallelDev:t.autonomous.parallelDev?.enabled?normalizeParallelConfig({enabled:true,peer:t.peer,workers:t.autonomous.parallelDev.workers.map(w=>({agent:w.agent,scope:w.scope||'',files:[...(w.files||[])]}))},state?.available):defaultParallelCfg(),
     pageCheck:t.autonomous.pageCheck?.enabled?{...t.autonomous.pageCheck,targets:[...(t.autonomous.pageCheck.targets||[])]}:selectedAutoTests().pageCheck,
     confirmed:false
    })
   }
-  if(t.teamConfig&&a!=='handoff')onceTeams.set(project.id,t.teamConfig)
+  if(t.teamConfig&&a!=='handoff')onceTeams.set(project.id,normalizeTeamConfig(t.teamConfig,state?.available))
   mode=a==='handoff'?'chat':t.mode
-  peer=t.peer||other(t.lead)
-  insert(a==='handoff'?peer:t.lead,a==='retry'?t.text:a==='revise'?(input.value.trim()||'请根据上一版修订：'):'请接手上一个任务，')
+  const nextAgents=mode==='team'
+   ?{lead:roster().lead,peer:pickPeerAgent(roster().lead,t.peer,state?.available)}
+   :resolveModeAgents({mode,lead:t.lead,peer:t.peer,available:state?.available})
+  peer=nextAgents.peer
+  insert(a==='handoff'?peer:nextAgents.lead,a==='retry'?t.text:a==='revise'?(input.value.trim()||'请根据上一版修订：'):'请接手上一个任务，')
   if(a==='retry')toast('已恢复原任务，确认后发送')
   break
  }
- case 'stop':await action({action:'stop',task:id});await refresh(true);break
+ case 'stop':clearQuestionState(project.id,id);await action({action:'stop',task:id});await refresh(true);break
  case 'review':review(t);break
  case 'approve':case 'reject':
   b.disabled=true
@@ -2370,6 +2785,18 @@ document.addEventListener('click',async e=>{
 })
 document.addEventListener('input',e=>{
  if(!project)return
+ if(e.target.classList?.contains('questionInput')){
+  const {task:tid,qid}=e.target.dataset
+  if(tid&&qid){
+   setQuestionDraft(project.id,tid,qid,e.target.value)
+   const card=e.target.closest('.questionCard')
+   const sendBtn=card?.querySelector('.questionSendBtn')
+   const qSt=getQuestionState(project.id,tid,qid)
+   if(sendBtn)sendBtn.disabled=Boolean(qSt.submitting||offline||!e.target.value.trim())
+   if(!qSt.error)card?.querySelector('.questionError')?.remove()
+  }
+  return
+ }
  if(e.target.id==='visualEntryInput'){
   const st=visualState()
   st.entry=e.target.value
@@ -2379,6 +2806,27 @@ document.addEventListener('input',e=>{
   updateVisualSubmitState()
  }else if(e.target.id==='plugExecPrompt'){
   pluginExecState().prompt=e.target.value
+ }
+})
+document.addEventListener('compositionstart',e=>{
+ if(e.target?.classList?.contains('questionInput')){
+  composingQuestionKey=e.target.dataset.qInput||'1'
+ }
+})
+document.addEventListener('compositionend',e=>{
+ if(e.target?.classList?.contains('questionInput')){
+  composingQuestionKey=''
+  const {task:tid,qid}=e.target.dataset
+  if(project&&tid&&qid){
+   setQuestionDraft(project.id,tid,qid,e.target.value)
+   const sendBtn=e.target.closest('.questionCard')?.querySelector('.questionSendBtn')
+   const qSt=getQuestionState(project.id,tid,qid)
+   if(sendBtn)sendBtn.disabled=Boolean(qSt.submitting||offline||!e.target.value.trim())
+  }
+  if(deferredRefreshDraw){
+   deferredRefreshDraw=false
+   draw(false)
+  }
  }
 })
 document.addEventListener('change',async e=>{
@@ -2406,15 +2854,21 @@ document.addEventListener('change',async e=>{
  }else if(e.target.id==='visualLeadSelect'&&project){
   const st=visualState()
   st.lead=e.target.value
-  if(st.peer===st.lead)st.peer=st.lead==='cursor'?'antigravity':'cursor'
+  st.peer=pickPeerAgent(st.lead,st.peer,state?.available)
   lead=st.lead;peer=st.peer
   renderVisualDock();tools()
  }else if(e.target.id==='visualPeerSelect'&&project){
   const st=visualState()
-  st.peer=e.target.value
-  if(st.peer===st.lead)st.lead=st.peer==='antigravity'?'cursor':'antigravity'
+  if(isCouncilMember(e.target.value))st.peer=e.target.value
+  if(st.peer===st.lead)st.lead=pickPeerAgent(st.peer,'',state?.available)
   lead=st.lead;peer=st.peer
   renderVisualDock();tools()
+ }else if((e.target.id==='pw0Agent'||e.target.id==='pw1Agent')&&project){
+  // Keep independent 3rd reviewer distinct from both parallel workers and strictly inside council members.
+  const w0=$('#pw0Agent')?.value,w1=$('#pw1Agent')?.value,rvEl=$('#pwPeer')
+  if(rvEl&&(!isCouncilMember(rvEl.value)||rvEl.value===w0||rvEl.value===w1)){
+   rvEl.value=pickPeerAgent(w0,'',state?.available,[w1])
+  }
  }else if(e.target.id==='confirmAutoBox'&&project){
   const sel=selectedAutoTests()
   autoTests.set(project.id,{runner:sel.runner,files:sel.files,checks:sel.checks,parallelDev:sel.parallelDev,pageCheck:sel.pageCheck,confirmed:e.target.checked})
@@ -2449,6 +2903,15 @@ document.addEventListener('keydown',e=>{
    return
   }
  }
+ if(e.target?.classList?.contains('questionInput')){
+  if(e.isComposing||e.keyCode===229||composingQuestionKey)return
+  if(e.key==='Enter'&&!e.shiftKey){
+   e.preventDefault()
+   const {task:tid,qid}=e.target.dataset
+   if(tid&&qid)submitQuestionAnswer(tid,qid,e.target.value,'text')
+  }
+  return
+ }
  if(e.key==='Escape')dismiss()
  if(e.key==='Enter'&&e.target.id==='visualEntryInput'&&!e.isComposing){e.preventDefault();startVisualPreview();return}
  if(e.key==='Enter'&&!e.shiftKey&&e.target.id==='visualPromptInput'&&!e.isComposing){e.preventDefault();submitVisual();return}
@@ -2461,7 +2924,7 @@ window.__agenthubOpenDiagnostics=()=>{if(project)showDiagnostics(true)}
 window.__agenthubOpenUpdate=()=>{if(project)showDiagnostics(true)}
 await refresh(true,localStorage.getItem('agenthub.activeProject')||'')
 if(project)roomChange('group',false)
-setInterval(()=>{if(!switching&&!busy)refresh()},1250)
+setInterval(()=>{if(!switching&&!busy&&!composingQuestionKey)refresh()},1250)
 
 function renderUpdateSection(){
  const res=updateState.result
@@ -2488,7 +2951,7 @@ function renderUpdateSection(){
 }
 function showInfoModal(){
  modal('成员与连接 · AgentHub '+APP_VERSION,
-  members.map(x=>`<div class="person">${avatar(x)}<span>${names[x]}<small>${source[x]}</small></span><span class="spacer"></span>${connection(x)}</div>`).join('')+
+  members.map(x=>`<div class="person">${avatar(x)}<span>${names[x]}<small>${source[x]}${x==='claude'?' · 仅生产执行':''}</small></span><span class="spacer"></span>${connection(x)}</div>`).join('')+
   '<p class="quiet">连接按本次启动后的实际回复显示。Cursor 使用本机 cursor-agent（Grok Build），不代表独立的 Grok Bot。若提示未登录，在终端运行 <code>cursor-agent login --device-code</code> 或 <code>agy login</code> 后重新发送。</p>'+
   '<p class="quiet">私聊独立保存。群内发送会向选中的服务提供任务和当前文件。点执行记录查看用量；实际扣费以各服务账单为准。</p>'+
   renderUpdateSection(),
@@ -2837,22 +3300,30 @@ function engineeringSteps(t){
 function route(){
  const el=$('#route'),t=focus()
  if(!t||room!=='group'){el.replaceChildren();delete el.dataset.route;return}
- const others=tasks().filter(x=>x.id!==t.id&&['running','approval'].includes(x.status))
+ const others=tasks().filter(x=>x.id!==t.id&&['running','question','approval'].includes(x.status))
  const parallel=t.mode==='parallel'
- const steps=isAutoLike(t)?autonomousSteps(t):t.engineering?engineeringSteps(t):t.mode==='team'?teamSteps(t):t.peer?[[t.lead,parallel?'独立评审':'分工'],[t.peer,parallel?'独立评审':'复核'],[t.lead,parallel?'汇总':'修订']]:[[t.lead,t.mode==='external'?'手动交接':t.mode==='image'?'生图':'答复']]
+ const steps=isAutoLike(t)?autonomousSteps(t):t.engineering?engineeringSteps(t):t.mode==='team'?teamSteps(t):t.peer?[[t.lead,parallel?'独立评审':t.mode==='write'&&t.lead==='claude'?'初稿':'分工'],[t.peer,parallel?'独立评审':'复核'],[t.lead,parallel?'汇总':'修订']]:[[t.lead,t.mode==='external'?'手动交接':t.mode==='image'?'生图':'答复']]
+ const activeQ=t.status==='question'?normalizeTaskQuestion(t.question):null
  const html=`<div class="routeLine ${t.mode==='team'||isAutoLike(t)||steps.length>3?'groupRun':''}">
- ${act('select','定位当前任务',badge(t)+icon('right',12),'jump',t.id)}
+ ${act(activeQ?'focusQuestion':'select',activeQ?'定位待回答卡片':'定位当前任务',badge(t)+icon('right',12),'jump',t.id)}
  ${isAutoLike(t)?`<span class="routeFile" title="${esc(t.visual?.entry||t.workspace||'')}">${icon(t.mode==='visual'?'target':'terminal',12)}${t.visual?.entry?esc(t.visual.entry)+' · ':''}${esc(autoPhases[t.autonomous?.phase]||statuses[t.status])}${t.autonomous?.revisions?' · 修订'+t.autonomous.revisions:''}</span>`:''}
  ${t.engineering&&engTarget(t)?`<span class="routeFile" title="${esc(engPath(t,true))}">${icon('code',12)}${esc(engTarget(t).name)}</span>`:''}
- ${others.length?act('select','切换到另一项任务','另 '+others.length+' 项','textbtn',others[0].id):''}
+ ${others.length?act(others[0].status==='question'?'focusQuestion':'select','切换到另一项任务','另 '+others.length+' 项','textbtn',others[0].id):''}
  ${steps.map(([a,label],i)=>{
   const s=(t.imported?t.runs.find(r=>r.agent===a):t.runs[i])?.status||(t.autonomous?.phase==='testing'&&label==='隔离测试'?'running':t.autonomous?.phase==='verifying'&&label==='页面验收'?'running':'next')
   const sep=i===0?'':parallel&&i===1?icon('plus',14):'<i class="link"></i>'
-  const desc=s==='running'?label+'中':s==='done'?label:s==='next'?(['queued','running'].includes(t.status)?'待'+label:label):statuses[s]
+  const desc=s==='running'?label+'中':s==='done'?label:s==='next'?(['queued','running','question'].includes(t.status)?'待'+label:label):statuses[s]
   return sep+`<span class="station ${s}">${avatar(a)}<span>${names[a]}<small>${esc(desc)}${s==='done'?icon('check',12):''}</small></span></span>`
  }).join('')}
  </div>`
- if(el.dataset.route!==html){el.innerHTML=html;el.dataset.route=html}
+ if(el.dataset.route!==html){
+  el.innerHTML=html;el.dataset.route=html
+  const line=el.querySelector('.routeLine')
+  if(t.mode==='team'&&line?.scrollWidth>line?.clientWidth){
+   const active=line.querySelector('.station.running')||line.querySelector('.station:last-child')
+   if(active)line.scrollLeft=Math.max(0,active.getBoundingClientRect().right-line.getBoundingClientRect().right+16)
+  }
+ }
 }
 
 function highlightOption(){
@@ -2991,24 +3462,26 @@ for(const el of [$('#pickFiles'),$('#pickFolder')])el.onchange=async()=>{
 
 function teamSteps(t){
  if(t.imported)return t.runs.map(r=>[r.agent,r.role.split(' · ')[0]])
- if(!t.teamConfig)return [[t.lead,'主持'],['antigravity','开发'],['claude','测试'],['cursor','验收'],[t.lead,'汇总']]
- if(t.teamConfig.seats.length===1)return [[t.lead,'独立完成']]
- const steps=[[t.lead,'主持']]
- const team=t.assignments??(t.teamConfig.strategy==='all'?t.teamConfig.seats.filter(s=>s.agent!==t.lead):[])
- if(team.length||t.teamConfig.draft)steps.push(...team.map(s=>[s.agent,s.role||'协作']),[t.lead,t.teamConfig.draft?'提交草稿':'汇总'])
+ const steps=t.runs.map(r=>[r.agent,r.role])
+ const single=t.teamConfig?.seats.length===1
+ if(!steps.length)return [[t.lead,t.status==='question'?'等你回答':single?'独立完成':'主持']]
+ if(!single&&t.status==='running'&&!['汇总','提交草稿'].includes(steps.at(-1)[1])){
+  steps.push([t.lead,t.teamConfig?.draft?'提交草稿':'汇总'])
+ }
  return steps
 }
 function showRoster(){
  const cfg=roster()
  const prefs=project?.pluginStatus?.rolePreferences||defaultRoleFocus
  modal('项目分工','<div class="roster"><p class="quiet">'+esc(project.name)+' · 工作群</p>'+
-   '<label class="chooseLead">主持人<select id="leadChoice" aria-label="主持人">'+members.map(a=>'<option value="'+a+'" '+(cfg.lead===a?'selected':'')+'>'+names[a]+'</option>').join('')+'</select></label>'+
+   '<label class="chooseLead">主持人<select id="leadChoice" aria-label="主持人">'+(!cfg.lead?'<option value="" selected disabled>请选择主持人</option>':'')+COUNCIL_MEMBERS.map(a=>'<option value="'+a+'" '+(cfg.lead===a?'selected':'')+'>'+names[a]+'</option>').join('')+'</select></label>'+
    '<div class="strategies"><label><input name="strategy" type="radio" value="auto" '+(cfg.strategy==='auto'?'checked':'')+'>按需分工<small>只找需要的人，也可独立交付</small></label>'+
    '<label><input name="strategy" type="radio" value="all" '+(cfg.strategy==='all'?'checked':'')+'>全员参与<small>选中的成员都要有产出</small></label></div>'+
-   '<div class="rosterHeadRow"><h4>参与成员和擅长方向</h4>'+act('applyRolePreset','填入 Codex 统筹、Antigravity 文案/视频图片分析、DeepSeek 简单工作/测试、Cursor 工程性能/检索复核','套用推荐分工','textbtn')+'</div><p class="quiet">方向仅供参考，你在消息里的具体要求优先。取消勾选的成员不会收到这次任务。</p>'+
+   '<div class="rosterHeadRow"><h4>参与成员和擅长方向</h4>'+act('applyRolePreset','套用推荐分工（Cursor/Codex/Antigravity 主持互评，DeepSeek 仅执行）','套用推荐分工','textbtn')+'</div><p class="quiet">方向仅供参考，你在消息里的具体要求优先。Claude Code（DeepSeek）仅参与生产执行，不担任主持/建议/评审。</p>'+
    members.map(a=>{
     const seat=cfg.seats.find(x=>x.agent===a)
-    return '<div class="seat"><label><input type="checkbox" data-agent="'+a+'" '+(seat?'checked':'')+'>'+avatar(a)+names[a]+'</label><input type="text" aria-label="'+names[a]+' 擅长方向" data-focus="'+a+'" value="'+esc(seat?.focus)+'" maxlength="100" placeholder="'+esc(prefs[a]||'自由发挥')+'"></div>'
+    const ph=a==='claude'?defaultRoleFocus.claude:(prefs[a]||'自由发挥')
+    return '<div class="seat"><label><input type="checkbox" data-agent="'+a+'" '+(seat?'checked':'')+'>'+avatar(a)+'<span>'+names[a]+(a==='claude'?' <em class="roleHintTag">仅执行</em>':'')+'</span></label><input type="text" aria-label="'+names[a]+' 擅长方向" data-focus="'+a+'" value="'+esc(seat?.focus)+'" maxlength="100" placeholder="'+esc(ph)+'"></div>'
    }).join('')+'<label class="deliver"><input type="checkbox" id="draftChoice" '+(cfg.draft?'checked':'')+'>提交文件草稿<small>交付完整的 '+esc(project.file)+'，经你确认后保存新版本。</small></label><p class="quiet">需要图片时，在群里说“让 Codex 生图”并确认才会调用 Codex 生图；也可只发消息对比 Nano Banana 3 与 GPT 2.6 方案（未接入接口不会假装调用）。</p></div>',
    act('useTeam','仅本次使用','仅本次使用','minor')+act('saveTeam','保存为项目默认','保存为项目默认','primary'))
  const mark=()=>{
@@ -3020,16 +3493,17 @@ function showRoster(){
  $('#leadChoice').onchange=mark;mark()
 }
 async function applyRoster(actionName){
+ if(!isCouncilMember($('#leadChoice').value)){toast('请先选择一位主持人');return}
  const seats=Array.from(dialog.querySelectorAll('[data-agent]:checked'),c=>({
    agent:c.dataset.agent,focus:dialog.querySelector('[data-focus="'+c.dataset.agent+'"]').value.trim()
  }))
- const cfg={lead:$('#leadChoice').value,seats,draft:$('#draftChoice').checked,strategy:dialog.querySelector('input[name=strategy]:checked').value}
+ const cfg=normalizeTeamConfig({lead:$('#leadChoice').value,seats,draft:$('#draftChoice').checked,strategy:dialog.querySelector('input[name=strategy]:checked').value},state?.available)
  if(actionName==='saveTeam'){
    await action({action:'teamSettings',teamConfig:cfg})
    onceTeams.delete(project.id);await refresh(true)
  }else onceTeams.set(project.id,cfg)
  dialog.close()
  if(room!=='group')roomChange('group')
- mode='team';lead=cfg.lead;dismiss();draw();input.focus()
+ mode='team';lead=cfg.lead;peer=pickPeerAgent(lead,peer,state?.available);dismiss();draw();input.focus()
  toast(actionName==='saveTeam'?'已保存到当前项目':'仅下一次工作群任务使用这套分工')
 }

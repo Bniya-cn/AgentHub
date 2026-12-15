@@ -46,8 +46,8 @@ def build(tmp):
     engine.mkdir()
     for name in ('agents','platform','hub','server','refs','autonomous','workspace','ego','visual','plugins'):
         shutil.copyfile(ROOT / (name+'.mjs'), engine / (name+'.mjs'))
-    # Copy optional 1.0.0 backend modules only when present in the repository.
-    for opt in ('orchestration.mjs','framework.mjs','team.mjs','artifacts.mjs'):
+    # Copy optional backend modules only when present in the repository.
+    for opt in ('orchestration.mjs','framework.mjs','team.mjs','artifacts.mjs','questions.mjs'):
         if (ROOT / opt).is_file():
             shutil.copyfile(ROOT / opt, engine / opt)
     for extra in sorted(ROOT.glob('artifact-*.mjs')):

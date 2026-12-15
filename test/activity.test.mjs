@@ -22,7 +22,7 @@ test('成员各自上报进度；重复事件合并，取消后拒绝迟到更�
  let hub=new Hub(root,o=>new Promise(resolve=>jobs.push({...o,resolve})))
  t.after(()=>{hub.close();rmSync(root,{recursive:true,force:true})})
  const id=hub.list()[0].id
- const key=hub.submit(id,{mode:'parallel',room:'group',lead:'codex',peer:'claude',text:'检查文档',key:'review'})
+ const key=hub.submit(id,{mode:'parallel',room:'group',lead:'codex',peer:'cursor',text:'检查文档',key:'review'})
  jobs[0].progress({kind:'session'})
  jobs[0].progress({kind:'session'})
  jobs[1].progress({kind:'thinking',text:'fixture-private'})

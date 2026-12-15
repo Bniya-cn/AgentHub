@@ -11,8 +11,8 @@ swift icon.swift "$stage/AgentHub.iconset"
 iconutil -c icns "$stage/AgentHub.iconset" -o "$bundle/Contents/Resources/AgentHub.icns"
 cp Info.plist "$bundle/Contents/"
 cp agents.mjs platform.mjs refs.mjs autonomous.mjs workspace.mjs ego.mjs visual.mjs plugins.mjs hub.mjs server.mjs "$engine/"
-# Copy optional 1.0.0 backend modules only when present in the repository.
-for mod in orchestration.mjs framework.mjs team.mjs artifacts.mjs artifact-*.mjs; do
+# Copy optional backend modules only when present in the repository.
+for mod in orchestration.mjs framework.mjs team.mjs artifacts.mjs questions.mjs artifact-*.mjs; do
   if [ -f "$mod" ]; then
     cp "$mod" "$engine/"
   fi

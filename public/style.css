@@ -809,3 +809,44 @@ dialog.wide{width:min(740px,95vw)}
  .execKindGrid{grid-template-columns:1fr}
  .pluginPopHead{gap:6px}
 }
+
+/* Clarification belongs in the conversation, distinct from approval of a file change. */
+.questionCard,.browseSourceCard,.answerHistory{margin:14px 0 14px 44px;max-width:680px;overflow-wrap:anywhere}
+.questionCard{padding:16px;border:1px solid #b9d9cc;border-radius:16px;background:#f8fcfa;box-shadow:0 2px 5px #163c3010}
+.questionHead,.answerHistoryHead,.answerHistA,.browseSourceHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.questionHead .avatar{width:24px;height:24px;border-radius:7px}
+.questionHead time,.answerHistItem time{margin-left:auto}
+.questionHead,.questionFoot,.questionKindTag,.answerHistoryHead{font-size:12px;color:var(--muted)}
+.tag.question,.station.question .tag{background:#fff0d3;color:#80520c}
+.questionPrompt{margin:12px 0;font-size:16px;line-height:1.6;font-weight:600}
+.questionOptions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.questionOptBtn:only-child,.questionOptBtn:nth-child(3):last-child{grid-column:1/-1}
+.questionOptBtn{min-width:0;min-height:42px;padding:10px 12px;text-align:left;justify-content:space-between;background:white;border:1px solid #d1dfd9;border-radius:10px;line-height:1.5}
+.questionOptBtn:after{content:'→';color:var(--green);flex:none}
+.questionOptBtn:hover:not(:disabled),.questionOptBtn:focus-visible,.questionOptBtn.picking{background:var(--mint);border-color:#78bba4;color:#075d43}
+.questionInputRow{display:flex;gap:8px;align-items:stretch;margin-top:12px}
+.questionInput{min-width:0;flex:1;width:0;padding:10px 12px;border:1px solid #cfded7;background:white;border-radius:10px}
+.questionInput:focus{outline:2px solid #80c7af;outline-offset:1px}
+.questionSendBtn{flex:none}
+.questionFoot{margin-top:9px}
+.answerHistory,.browseSourceCard{padding:11px 14px;border-radius:12px;line-height:1.6;font-size:13px;background:#f5f8f6}
+.answerHistItem{margin-top:7px}
+.answerHistQ{color:var(--muted);display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
+.answerHistA{margin-top:4px}
+.answerHistA>span:last-of-type{min-width:0}
+.browseSourceLink{color:var(--green);overflow-wrap:anywhere}
+.browseBadge{color:var(--green);font-weight:550}
+.browseSourceText,.browseTextFold{margin-top:6px}
+.teamRelStrip{display:flex;gap:5px;flex-wrap:wrap;margin:8px 0 10px}
+details[open]>summary .relInline{display:none}
+.evRelTag{color:var(--green);font-size:11px;padding:3px 7px;border-radius:6px;background:#e3f3ed;white-space:normal}
+.evRelTag.cover,.evRelTag.help{color:#245393;background:#e7f0ff}
+.questionHint span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.questionHint strong{flex:none}
+@media(max-width:720px){
+ .questionCard,.browseSourceCard,.answerHistory{margin:10px 0;padding:12px}
+ .questionPrompt{font-size:15px}
+ .questionOptions{grid-template-columns:1fr}
+ .questionSendBtn{padding:8px 10px;font-size:13px}
+ .questionHead time{display:none}
+}

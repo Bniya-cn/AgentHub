@@ -5,6 +5,7 @@ import {readFileSync,readdirSync,lstatSync,realpathSync} from 'node:fs'
 import {createInterface} from 'node:readline'
 
 import {executable,windows,windowsCommand,stopProcess} from './platform.mjs'
+import {extractJsonObject,normalizeQuestionPayload,extractQuestionFromText} from './questions.mjs'
 export const connections={}
 export function readQuota(onChange){
   const exe=executable('antigravity')
@@ -71,6 +72,45 @@ export function generatedPng(session,home=process.env.CODEX_HOME||join(homedir()
   const file=join(dir,entry.name)
   if(lstatSync(file).size>32*1024*1024)throw Error('图片大于 32 MiB，请在 Codex 中查看。')
   return readFileSync(file)
+}
+// Parse plain-text and structured CLI replies, checking blocking questions before validating assignments or handoff fields.
+export function parseAgentReply({result,structured=false,image=false,progress=()=>{}}){
+  const raw=typeof result==='string'?result.trim():''
+  if(image)return {answer:raw||'图片已生成'}
+  if(!structured){
+    const summary=raw.match(/^【工作说明】([^\n]{1,180})\n+([\s\S]+)$/)
+    const body=summary&&summary[2].trim()?summary[2].trim():raw
+    if(summary&&summary[2].trim())progress({kind:'basis',text:summary[1].trim()})
+    const qHit=extractQuestionFromText(body,{strictEnvelope:true})
+    if(qHit){
+      if(qHit.basis)progress({kind:'basis',text:qHit.basis})
+      return {answer:qHit.answer,question:qHit.question}
+    }
+    return {answer:body}
+  }
+  const parsed=extractJsonObject(raw,{strictEnvelope:false})
+  const qNorm=parsed?normalizeQuestionPayload(parsed.question):null
+  if(qNorm){
+    if(typeof parsed.basis==='string'&&parsed.basis.trim())progress({kind:'basis',text:parsed.basis.trim()})
+    const answer=typeof parsed.answer==='string'&&parsed.answer.trim()?parsed.answer.trim():qNorm.prompt
+    return structured==='json'
+      ?{answer,data:parsed,question:qNorm}
+      :{answer,question:qNorm}
+  }
+  if(structured==='plan'){
+    if(typeof parsed?.answer==='string'&&parsed.answer.trim()){
+      if(!Array.isArray(parsed.assignments))throw Error('主持人未给出可识别的分工列表，请调整要求后重试。')
+      return {answer:parsed.answer.trim(),assignments:parsed.assignments}
+    }
+    throw Error('主持人未给出可识别的分工列表，请调整要求后重试。')
+  }
+  if(structured==='json'&&typeof parsed?.answer==='string'&&parsed.answer.trim()){
+    if(typeof parsed.basis==='string'&&parsed.basis.trim())progress({kind:'basis',text:parsed.basis.trim()})
+    return {answer:parsed.answer.trim(),data:parsed}
+  }
+  if(typeof parsed?.answer!=='string'||!parsed.answer.trim())throw Error('未返回有效交接内容。可重新派发该任务。')
+  if(typeof parsed.basis==='string'&&parsed.basis.trim())progress({kind:'basis',text:parsed.basis.trim()})
+  return {answer:parsed.answer.trim(),handoff:typeof parsed.handoff==='string'?parsed.handoff.trim():'',content:typeof parsed.content==='string'?parsed.content:undefined}
 }
 export function cliArgs({agent,session,team=false,engineering=false,image=false,cursorId}){
   const cx=agent==='codex',agy=agent==='antigravity',cursor=agent==='cursor'
@@ -163,27 +203,11 @@ export function runAgent({agent,prompt,session,signal,cwd,structured,team=false,
           return resolve({...info,answer:'图片已生成',png})
         }catch(e){return reject(Error(e.code?'读取本轮图片失败。':e.message))}
       }
-      if(!structured){
-        const summary=result.trim().match(/^【工作说明】([^\n]{1,180})\n+([\s\S]+)$/)
-        if(summary&&summary[2].trim()){
-          progress({kind:'basis',text:summary[1].trim()})
-          return resolve({...info,answer:summary[2].trim()})
-        }
-        return resolve({...info,answer:result.trim()})
+      try{
+        return resolve({...info,...parseAgentReply({result,structured,image:false,progress})})
+      }catch(e){
+        return reject(e)
       }
-      let parsed
-      try{parsed=JSON.parse(result.slice(result.indexOf('{'),result.lastIndexOf('}')+1))}catch{}
-      if(structured==='plan'&&typeof parsed?.answer==='string'&&parsed.answer.trim()){
-        if(!Array.isArray(parsed.assignments))return reject(Error('主持人未给出可识别的分工列表，请调整要求后重试。'))
-        return resolve({...info,answer:parsed.answer.trim(),assignments:parsed.assignments})
-      }
-      if(structured==='json'&&typeof parsed?.answer==='string'&&parsed.answer.trim()){
-        if(typeof parsed.basis==='string'&&parsed.basis.trim())progress({kind:'basis',text:parsed.basis.trim()})
-        return resolve({...info,answer:parsed.answer.trim(),data:parsed})
-      }
-      if(typeof parsed?.answer!=='string'||!parsed.answer.trim()) return reject(Error('未返回有效交接内容。可重新派发该任务。'))
-      if(typeof parsed.basis==='string'&&parsed.basis.trim())progress({kind:'basis',text:parsed.basis.trim()})
-      resolve({...info,answer:parsed.answer.trim(),handoff:typeof parsed.handoff==='string'?parsed.handoff.trim():'',content:typeof parsed.content==='string'?parsed.content:undefined})
     })
     child.stdin.end((agy?JSON.stringify({event:'user',message:{content:prompt}}):prompt)+'\n')
   })
