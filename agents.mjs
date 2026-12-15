@@ -18,11 +18,11 @@ export const modelChoices={
     ['opus','sonnet'].flatMap(family=>['low','medium','high'].map(level=>'claude-'+family+'-5-5-'+level)))
 }
 export const codexEfforts=['low','medium','high','xhigh','max']
-export function validateModels(input){
+export function validateModels(input,choicesByAgent=modelChoices){
   if(!input||typeof input!=='object'||Array.isArray(input))throw Error('请选择默认模型。')
   const choices={}
   for(const [agent,item] of Object.entries(input)){
-    if(!Object.hasOwn(modelChoices,agent)||!modelChoices[agent].includes(item?.model))throw Error('请选择该成员支持的模型。')
+    if(!Object.hasOwn(modelChoices,agent)||!choicesByAgent[agent].includes(item?.model))throw Error('请选择该成员支持的模型。')
     if(item.effort!==undefined&&(agent!=='codex'||!codexEfforts.includes(item.effort)))throw Error('请选择有效的思考强度。')
     choices[agent]={model:item.model,...(item.effort?{effort:item.effort}:{})}
   }
@@ -42,13 +42,13 @@ export function readQuota(onChange){
     }
   })
 }
-export function availability(){
+export function availability(find=executable,externalDS=false){
   let ds=false
   try{
     const endpoint=new URL(process.env.ANTHROPIC_BASE_URL||JSON.parse(readFileSync(join(homedir(),'.claude/settings.json'),'utf8')).env?.ANTHROPIC_BASE_URL)
     ds=endpoint.origin==='https://api.deepseek.com'
   }catch{}
-  return {codex:Boolean(executable('codex')),claude:ds&&Boolean(executable('claude')),cursor:Boolean(executable('cursor')),antigravity:Boolean(executable('antigravity'))}
+  return {codex:Boolean(find('codex')),claude:(externalDS||ds)&&Boolean(find('claude')),cursor:Boolean(find('cursor')),antigravity:Boolean(find('antigravity'))}
 }
 const scrub=s=>String(s).replace(/(?:Bearer\s+|sk-)[\w.-]{10,}/gi,'[hidden]').replace(/\/Users\/[^\s]+/g,'[local]').replace(/https?:\/\/\S+/gi,'[service]').slice(-290)
 // Only public commentary may carry text. All other events are reduced to a status.
@@ -144,9 +144,9 @@ export function cliArgs({agent,session,team=false,engineering=false,image=false,
     ...(session?['--conversation',session]:[])]:cursor?['-p',...(choice?['--model',choice.model]:[]),'--output-format','stream-json','--no-memory','--no-subagents','--tools','','--permission-mode','plan','--disable-web-search',...(session?['--resume',session]:['--session-id',cursorId])]:cx?['exec',image?'--enable':'--disable','image_generation','--ignore-user-config','--disable','shell_tool','--disable','memories','--disable','shell_snapshot','--disable','plugins','-s','read-only','--json','--skip-git-repo-check',...(cxModel?['-m',cxModel]:[]),'-c','model_reasoning_effort="'+effort+'"',...(session?['resume',session]:[]),'-']:
     ['-p','--output-format','stream-json','--verbose','--include-partial-messages','--no-chrome','--tools','','--strict-mcp-config','--disable-slash-commands','--setting-sources','user','--model',choice?.model||'deepseek-flash[1m]',...(session?['--resume',session]:[])]
 }
-export function runAgent({agent,prompt,session,signal,cwd,structured,team=false,engineering=false,image=false,imagePaths=[],choice,progress=()=>{}}){
+export function runAgent({agent,prompt,session,signal,cwd,structured,team=false,engineering=false,image=false,imagePaths=[],choice,program,progress=()=>{}}){
   const cx=agent==='codex',agy=agent==='antigravity',cursor=agent==='cursor'
-  if(!availability()[agent]) throw Error(agent==='claude'?'请检查 Claude Code 及 DeepSeek 服务地址':'找不到本机 '+agent+' 命令')
+  if(!availability(program?()=>program:executable)[agent]) throw Error(agent==='claude'?'请检查 Claude Code 及 DeepSeek 服务地址':'找不到本机 '+agent+' 命令')
   const cursorId=cursor&&(session||crypto.randomUUID())
   const args=cliArgs({agent,session,team,engineering,image,cursorId,choice})
   if(cx)for(const path of imagePaths)args.splice(-1,0,'--image',path)
@@ -155,7 +155,7 @@ export function runAgent({agent,prompt,session,signal,cwd,structured,team=false,
     for(const k of ['CODEX_THREAD_ID','CODEX_INTERNAL_ORIGINATOR_OVERRIDE','CODEX_SHELL','CLAUDECODE','CLAUDE_CODE_SESSION_ID']) delete env[k]
     delete env.AGENTHUB_GROK_KEY
     delete env.AGENTHUB_GROK_URL
-    const exe=executable(agent)
+    const exe=program||executable(agent)
     const spec=windows?windowsCommand(exe,args):{file:exe,args}
     let child
     try{

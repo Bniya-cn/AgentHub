@@ -1,0 +1,41 @@
+name: Desktop setup
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, setup-validation]
+    paths:
+      - 'setup.mjs'
+      - 'installer.mjs'
+      - 'scripts/verify-install.mjs'
+      - '.github/workflows/desktop-smoke.yml'
+permissions:
+  contents: read
+jobs:
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - run: node --test test/setup.test.mjs test/connections.test.mjs test/windows.test.mjs
+      - if: runner.os == 'macOS'
+        run: bash build.sh "$RUNNER_TEMP/AgentHub.app"
+      - if: runner.os == 'macOS'
+        run: codesign --verify --deep --strict "$RUNNER_TEMP/AgentHub.app"
+      - if: runner.os == 'Windows'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - if: runner.os == 'Windows'
+        run: python windows/build.py
+      - if: runner.os == 'Windows'
+        run: Expand-Archive dist/AgentHub-Windows-x64.zip -DestinationPath dist/windows
+      - if: runner.os == 'Windows'
+        run: ./dist/windows/AgentHub/runtime/node.exe ./dist/windows/AgentHub/check.mjs
+      - run: node scripts/verify-install.mjs

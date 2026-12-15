@@ -10,6 +10,7 @@ import {
  safeHttpUrl,questionDraftKey,normalizeTaskQuestion,needsDiscussOnlyFallback,
  normalizeTaskAnswers,normalizeTaskBrowse,countPendingTasks
 } from './hub100.js'
+import {openWelcome} from './welcome.js'
 const APP_VERSION='1.2.0'
 const $=selector=>document.querySelector(selector)
 const glyphs={
@@ -40,6 +41,8 @@ function icon(k,size=16){return '<svg aria-hidden="true" width="'+size+'" height
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const names={codex:'Codex',claude:'Claude Code',cursor:'Cursor',antigravity:'Antigravity',grokbot:'Grok Bot',dhwork:'DHwork',user:'你'}
 const members=['codex','claude','cursor','antigravity']
+const nativeNames={...names}
+const apiNames={codex:'API 主持',cursor:'API 复核',antigravity:'API 创作',claude:'API 执行'}
 const source={codex:'Codex CLI',claude:'DeepSeek',cursor:'Grok Build 统一 CLI',antigravity:'Google Antigravity'}
 const delivery={sending:'正在发送',accepted:'Webhook 已接收，去 Grok Bot 核对结果',declined:'Webhook 未接受请求',unknown:'投递结果未知，请先检查 Grok Bot，勿重复发送'}
 const external=['外部交接','复制任务说明并手动回填','relay']
@@ -573,6 +576,7 @@ async function refresh(force=false,id=project?.id||''){
   }
   const prevProjectId=project?.id||''
   state=data;project=data.project;rev=data.rev
+  for(const a of members)names[a]=state.setup?.agents[a]?.api?apiNames[a]:nativeNames[a]
   pruneProjectQuestionStates(project)
   if(prevProjectId&&prevProjectId!==project.id){
    artifactTextCache.clear()
@@ -614,6 +618,7 @@ function navigation(){
  ${act('all','全部任务',icon('layers',18)+'全部任务<span class="count">'+project.tasks.length+'</span>','nav')}
  ${act('inbox',pendingTitle,icon('inbox',18)+'待处理'+(pending?'<span class="count gold">'+pending+'</span>':''),'nav')}
  <div class="navlabel">项目群</div>
+ ${state.setup?act('welcome','接入向导',icon('play',17)+'接入向导'+icon('right',13),'nav roleNav'):''}
  ${act('roster','项目分工',icon('group',17)+'项目分工'+icon('right',13),'nav roleNav')}
  ${act('modelDefaults','默认模型',icon('models',17)+'默认模型'+icon('right',13),'nav roleNav')}
  ${state.team?.projectId&&!teamGroup?act('project','切换到工程群',icon('group',18)+esc(state.projects.find(x=>x.id===state.team.projectId)?.name||'工程群'),'nav',state.team.projectId):''}
@@ -2284,6 +2289,7 @@ document.addEventListener('click',async e=>{
  case 'useTeam':case 'saveTeam':await applyRoster(a);break
  case 'close':dialog.close();break
  case 'nav':document.body.classList.add('shownav');break
+ case 'welcome':dismiss();startWelcome();break
  case 'modelDefaults':dismiss();showModels();break
  case 'dismiss':dismiss();break
  case 'room':roomChange(id);break
@@ -2970,6 +2976,14 @@ window.__agenthubOpenDiagnostics=()=>{if(project)showDiagnostics(true)}
 window.__agenthubOpenUpdate=()=>{if(project)showDiagnostics(true)}
 await refresh(true,localStorage.getItem('agenthub.activeProject')||'')
 if(project)roomChange('group',false)
+function startWelcome(){
+ openWelcome({project,initial:state.setup,available:state.available,action,esc,avatar,labels:nativeNames,modal,dialog,refresh,
+  openTask:async result=>{
+    switching=true
+    try{await refresh(true,result.id);roomChange('group');const task=taskBy(result.task);if(task)go(task)}finally{switching=false}
+  }})
+}
+if(state?.setup?.first)startWelcome()
 setInterval(()=>{if(!switching&&!busy&&!composingQuestionKey)refresh()},1250)
 
 function renderUpdateSection(){
@@ -3605,7 +3619,8 @@ function showModels(){
    const chosen=draft[scope][agent],base=draft.global[agent]
    const fallback=local?'跟随全局 · '+(base?modelLabel(base):original[agent]):original[agent]
    const label=names[agent]+(agent==='claude'?' · DeepSeek':'')
-   const options=option('',fallback,chosen?.model||'')+cfg.choices[agent].map(m=>option(m,m,chosen?.model)).join('')
+   const provider=local&&state.setup?.agents[agent]?.api
+   const options=(provider?'':option('',fallback,chosen?.model||''))+(local?cfg.choices:cfg.globalChoices||cfg.choices)[agent].map(m=>option(m,m,chosen?.model)).join('')
    const effort=agent==='codex'&&chosen?'<label class="thinkLevel">思考强度<select id="modelEffort">'+option('','跟随任务',chosen.effort||'')+cfg.efforts.map(v=>option(v,effortLabels[v],chosen.effort)).join('')+'</select></label>':''
    return '<div class="modelLine"><label for="choose-'+agent+'">'+avatar(agent)+esc(label)+'</label><select id="choose-'+agent+'" data-model="'+agent+'">'+options+'</select>'+effort+'</div>'
   }).join('')

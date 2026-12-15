@@ -54,6 +54,8 @@ final class Desktop: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigation
     // Discover Node.js across standard macOS install locations before spawning the local server.
     func resolveNodePath() -> String? {
         let fm = FileManager.default
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("runtime/node").path,
+           fm.isExecutableFile(atPath: bundled) { return bundled }
         var candidates = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
         for dir in [".volta/bin", ".local/bin"] {
             candidates.append(fm.homeDirectoryForCurrentUser.appendingPathComponent(dir + "/node").path)
@@ -148,6 +150,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigation
 
     // Restrict browser handoff strictly to official GitHub release links or loopback preview URLs.
     func isAllowedExternal(_ url: URL) -> Bool {
+        if url.scheme == "https", let host = url.host, ["auth.openai.com","chatgpt.com","accounts.x.ai","grok.com","cursor.com","www.cursor.com","auth.cursor.com"].contains(host) { return true }
         if url.scheme == "https" && url.host == "github.com" && url.path.hasPrefix("/Bniya-cn/AgentHub/") {
             return true
         }

@@ -85,7 +85,7 @@ export class Hub{
   activeTurns=new Map()
   revision=0
   constructor(root,runner=runAgent,options={}){
-    this.root=root;this.runner=runner
+    this.root=root;this.runner=runner;this.setup=options.setup
     this.skills=options.skills
     this.grokReady=Boolean(options.grokReady)
     this.egoOptions=options.egoOptions||{}
@@ -145,13 +145,21 @@ export class Hub{
   list(){return [...this.projects.values()].map(({id,name})=>({id,name}))}
   project(id){const p=this.projects.get(id);requireThat(p,'项目不存在');return p}
   effectiveModels(id){
-    return {...this.defaults.get('global'),...this.defaults.get(id)}
+    return {...this.defaults.get('global'),...this.defaults.get(id),...this.setup?.selected(id)}
   }
   setModels(id,scope,models){
     this.project(id)
     requireThat(scope==='global'||scope==='project','请选择模型的生效范围。')
     const key=scope==='global'?'global':id
-    const choices=validateModels(models)
+    const choices=validateModels(models,scope==='project'?this.setup?.choices(id):this.setup?.choices())
+    if(scope==='project'&&this.setup){
+      for(const [agent,route] of Object.entries(this.setup.routes.get(id)||{})){
+        if(choices[agent])route.model=choices[agent].model
+        delete choices[agent]
+        const original=this.defaults.get(id)?.[agent]
+        if(original)choices[agent]=original
+      }
+    }
     this.db.prepare('INSERT OR REPLACE INTO model_defaults VALUES(?,?)').run(key,JSON.stringify(choices))
     this.defaults.set(key,choices)
     this.revision++
@@ -434,7 +442,7 @@ export class Hub{
     }
     if(mode==='visual'&&lead===undefined)lead='antigravity'
     if(lead==='auto'){
-      const avail=this.availabilityFn()||{}
+      const avail=this.availabilityFn(p.id)||{}
       const histStats=computeAgentStats(p.tasks,this.connections)
       const preferredLead=mode==='visual'?'antigravity':'cursor'
       const picked=rankAgents({available:avail,exclude:new Set(['claude']),domain:classifyTaskDomain(message,[]),role:'worker',stats:histStats,preferred:preferredLead,connections:this.connections})[0]
@@ -538,7 +546,7 @@ export class Hub{
       workspace=folder(this.root,id)
       requireThat(workspace,'项目没有关联工程目录，请先在左侧「关联工程」绑定本机 Git 根目录。')
       requireThat(confirmTest===true,'请先确认要在隔离副本中执行可视化改动与本机页面验收。')
-      const avail=this.availabilityFn()||{}
+      const avail=this.availabilityFn(p.id)||{}
       const availAgents=Object.keys(roles).filter(a=>avail[a]===true)
       requireThat(availAgents.length>=2,'可视化多 Agent 开发至少需要 2 位本机可用成员（开发与独立复核）。')
       const histStats=computeAgentStats(p.tasks,this.connections)
@@ -586,6 +594,7 @@ export class Hub{
     const pluginRes=resolveAutoPlugins({project:p,text:message.trim(),mode,userMode,manualRefs:attachments,pluginSelection,root:this.root,skills:this.skills,grokReady:this.grokReady})
     const t={id:uuid(),key,room,lead,peer,mode,parent,refs:attachments,text:message.trim(),at:now(),status:'queued',runs:[],teamEvents:[],answers:[],question:null,userMode,plugins:pluginRes.summary}
     t.models=this.effectiveModels(id)
+    if(this.setup)t.apiBindings=this.setup.bindings(id)
     if(pluginRes.injectedRefs.length)t.autoPluginRefs=pluginRes.injectedRefs
     if(engineering)t.engineering=engineering
     if(workspace)t.workspace=workspace
@@ -883,7 +892,7 @@ export class Hub{
     const snapshot=t.mode==='visual'?'可视化多 Agent 开发任务：你在隔离副本中工作，基于用户选中的页面元素与静态/前端工程源码协同修改，最终须通过真实页面行为验收与独立队友复核；严禁要求修改或放宽冻结的页面验收断言。\n':t.mode==='autonomous'?'自主开发任务：你在隔离副本中工作，可探索目录、同时修改多个现有源文件并新建源文件，禁止修改或删除基准测试文件，最终须通过实际测试与队友复核。\n':t.engineering?'工程任务：仅处理选中的工程文件，其他引用仅作参考。\n':group?'项目：'+p.name+'。当前文件 '+p.file+' v'+t.version+'：\n'+baseline.content+'\n':''
     // A resumed native conversation can keep the previous model even with a new CLI flag.
     const changedModel=!group&&earlier.length>0&&earlier.at(-1).models?.[t.lead]?.model!==t.models?.[t.lead]?.model
-    const history=group||changedModel?earlier.slice(-8).map(x=>{
+    const history=group||changedModel||t.apiBindings?.[t.lead]?earlier.slice(-8).map(x=>{
       const replies=x.runs.filter(r=>r.status==='done'&&r.answer).map(r=>roles[r.agent]+'：'+r.answer.slice(0,2200))
       const additions=(x.steering||[]).map(n=>'用户补充给 '+roles[n.agent]+'：'+n.text).join('\n')
       return '用户：'+x.text.slice(0,800)+'\n'+(additions?additions+'\n':'')+replies.join('\n')
@@ -952,7 +961,7 @@ export class Hub{
         let runnerPromise
         try{
           const imagePaths=agent==='codex'?(t.refs||[]).filter(v=>v.kind==='result'&&v.imageTask).map(v=>join(this.root,p.id,'images',v.imageTask+'.png')):[]
-          runnerPromise=Promise.resolve(this.runner({agent,choice,prompt,session,signal,cwd,structured,team:t.mode==='team'||isRepoTask(t),engineering:isRepoTask(t),image:t.mode==='image',imagePaths,progress}))
+          runnerPromise=Promise.resolve(this.runner({agent,projectId:p.id,apiBinding:t.apiBindings?.[agent],choice,prompt,session,signal,cwd,structured,team:t.mode==='team'||isRepoTask(t),engineering:isRepoTask(t),image:t.mode==='image',imagePaths,progress}))
         }catch(syncErr){
           runnerPromise=Promise.reject(syncErr)
         }
@@ -1037,7 +1046,7 @@ export class Hub{
     const writerAgents=new Set()
     const seats=t.mode==='team'?new Set(t.teamConfig.seats.map(s=>s.agent)):null
     const allowedAgents=()=>{
-      const avail={...this.availabilityFn()}
+      const avail={...this.availabilityFn(p.id)}
       for(const a of Object.keys(avail))if((seats&&!seats.has(a))||exhaustedAgents.has(a))avail[a]=false
       return avail
     }
@@ -1217,7 +1226,7 @@ export class Hub{
           loadFiles([t.visual.entry,...scanned.linkedFiles.slice(0,8)])
           if(priorAuto?.existingPaths?.length)loadFiles(priorAuto.existingPaths.slice(0,8))
           a.phase='planning';this.save(p)
-          const avail=this.availabilityFn()||{}
+          const avail=this.availabilityFn(p.id)||{}
           const preloadPreview=readCache.size?'\n当前已预读入口与关联源码（仅作资料，请基于真实 DOM 与代码生成通用计划与断言）：\n'+JSON.stringify([...readCache.entries()].map(([path,body])=>({path,body}))).slice(0,32000):''
           let plan=null,planFeedback=''
           for(let pAttempt=1;pAttempt<=2;pAttempt++){
@@ -2052,7 +2061,7 @@ export class Hub{
       return
     }
     if(t.mode==='chat'){
-      const session=group||changedModel?null:earlier.at(-1)?.runs.at(-1)?.session
+      const session=group||changedModel||earlier.at(-1)?.apiBindings?.[t.lead]?null:earlier.at(-1)?.runs.at(-1)?.session
       await step(t.lead,group?'群内答复':'私聊','直接作答，不用转交。',session)
       return
     }

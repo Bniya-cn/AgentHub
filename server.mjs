@@ -8,6 +8,7 @@ import {catalog,readRef,folder} from './refs.mjs'
 import {inspectWorkspace} from './workspace.mjs'
 import {inspectEgo} from './ego.mjs'
 import {Hub} from './hub.mjs'
+import {Setup} from './setup.mjs'
 import {availability,connections,readQuota,modelChoices,codexEfforts} from './agents.mjs'
 import {executable} from './platform.mjs'
 
@@ -28,6 +29,7 @@ const SAFE_INLINE_MIMES=new Set([
 const assets=new Map([
   ['/',['index.html','text/html']],
   ['/app.js',['app.js','text/javascript']],
+  ['/welcome.js',['welcome.js','text/javascript']],
   ['/diff.js',['diff.js','text/javascript']],
   ['/hub100.js',['hub100.js','text/javascript']],
   ['/style.css',['style.css','text/css']],
@@ -310,7 +312,8 @@ export function createApp(options={}){
   const grokReady=options.grokReady!==undefined
     ?Boolean(options.grokReady)
     :Boolean(key&&webhook&&URL.canParse(webhook)&&new URL(webhook).protocol==='https:')
-  const availabilityFn=typeof options.availabilityFn==='function'?options.availabilityFn:availability
+  const setup=options.setup||(options.hub?null:new Setup(root))
+  const availabilityFn=options.availabilityFn||(setup?id=>setup.available(id):availability)
   const checkUpdateFn=typeof options.checkUpdateFn==='function'?options.checkUpdateFn:defaultFetchLatestRelease
   const diagnosticsFn=typeof options.diagnosticsFn==='function'?options.diagnosticsFn:null
 
@@ -323,7 +326,7 @@ export function createApp(options={}){
   async function testConnection({id,agent,confirm}){
     if(confirm!==true||!Object.hasOwn(modelChoices,agent))throw Error('请选择要测试的成员。')
     hub.project(id)
-    if(!availabilityFn()[agent])throw Error('成员未配置，请重新检测本机依赖。')
+    if(!availabilityFn(id)[agent])throw Error('成员未配置，请重新检测本机依赖。')
     if(probes.has(agent))throw Error('这位成员正在测试中。')
     const choice=hub.effectiveModels(id)[agent]
     const cwd=mkdtempSync(join(tmpdir(),'agenthub-connect-'))
@@ -331,7 +334,7 @@ export function createApp(options={}){
     probes.set(agent,controller)
     const timer=setTimeout(()=>controller.abort(),60000)
     try{
-      const reply=await hub.runner({agent,choice,cwd,signal:controller.signal,prompt:'连接测试。请只回复 AgentHub OK，不执行其他操作。'})
+      const reply=await hub.runner({agent,projectId:id,apiBinding:setup?.bindings(id)[agent],choice,cwd,signal:controller.signal,prompt:'连接测试。请只回复 AgentHub OK，不执行其他操作。'})
       if(!reply?.answer?.trim())throw Error('empty')
       return {status:'ok',model:reply.modelReported?reply.model:undefined}
     }catch(err){
@@ -456,6 +459,7 @@ export function createApp(options={}){
     if(running)throw Error('当前项目已有插件正在执行，请等待完成或先取消。')
 
     const models=hub.effectiveModels?.(id)
+    const binding=setup?.bindings(id)[agent]
     const mod=await ensureArtifactsMod()
     if(!mod||typeof mod.executeArtifact!=='function'){
       throw Error('成果执行模块（artifacts.mjs）尚未就绪，暂无法执行插件。')
@@ -483,7 +487,7 @@ export function createApp(options={}){
     artifactRev++
 
     Promise.resolve()
-      .then(()=>mod.executeArtifact({root,id,kind,prompt,agent,models,signal:controller.signal}))
+      .then(()=>mod.executeArtifact({root,id,kind,prompt,agent,models,...(setup?{runner:o=>setup.invoke({...o,projectId:id,apiBinding:binding}),availabilityFn:()=>availabilityFn(id)}:{}),signal:controller.signal}))
       .then(result=>{
         if(job.status!=='running'||controller.signal.aborted)return
         if(!result||typeof result!=='object'||typeof result.id!=='string'){
@@ -713,8 +717,9 @@ export function createApp(options={}){
           version:APP_VERSION,
           projects,
           project,
-          modelSettings:{choices:modelChoices,efforts:codexEfforts,global:hub.defaults?.get('global')||{},project:hub.defaults?.get(id)||{}},
-          available:availabilityFn(),
+          setup:setup?.snapshot(id),
+          modelSettings:{choices:setup?.choices(id)||modelChoices,globalChoices:setup?.choices()||modelChoices,efforts:codexEfforts,global:hub.defaults?.get('global')||{},project:{...hub.defaults?.get(id),...setup?.selected(id)}},
+          available:availabilityFn(id),
           connections,
           grokReady,
           ego:inspectEgo(),
@@ -731,6 +736,32 @@ export function createApp(options={}){
       const body=await readJsonBody(req)
       const {action,id,task}=body
       if(action==='create')return json({id:hub.create(body.name,body.sample===true,body.code===true)})
+      if(action==='setup'&&setup){
+        hub.project(id)
+        if(body.op==='choose'&&body.confirm===true){
+          if(!Object.hasOwn(modelChoices,body.agent))throw Error('未知成员。')
+          hub.setModels(id,'project',{...hub.defaults.get(id),[body.agent]:{model:body.model}})
+          return json({ok:true})
+        }
+        if(body.op==='start'&&body.confirm===true){
+          const {agents:selected,text,key}=body
+          const avail=setup.available(id)
+          if(!Array.isArray(selected)||![1,2].includes(selected.length)||new Set(selected).size!==selected.length||
+             selected.some(a=>!Object.hasOwn(modelChoices,a)||!avail[a]||(selected.length===2&&a==='claude'))||
+             typeof text!=='string'||!text.trim()||text.length>1000||typeof key!=='string'||!key||key.length>100)throw Error('请选择可用的成员和试用任务。')
+          const name='第一次协作 · '+randomUUID().slice(0,6)
+          const trial=hub.create(name)
+          const routes=setup.routes.get(id)||{}
+          const choices=hub.effectiveModels(id)
+          setup.routes.set(trial,Object.fromEntries(selected.filter(a=>routes[a]).map(a=>[a,{...routes[a]}])))
+          hub.setModels(trial,'project',Object.fromEntries(selected.filter(a=>!routes[a]&&choices[a]).map(a=>[a,choices[a]])))
+          hub.updateSettings(trial,{userMode:'vibe',autoPlugins:false})
+          const task=hub.submit(trial,{key,mode:selected.length===2?'parallel':'chat',room:'group',text,lead:selected[0],peer:selected[1]})
+          await setup.command(id,{op:'finish'})
+          return json({id:trial,task})
+        }
+        try{return json(await setup.command(id,body))}finally{if(body.op!=='status')hub.revision++}
+      }
       if(action==='send')return json({task:hub.submit(id,body)})
       if(action==='testConnection')return json(await testConnection(body))
       if(action==='workspace')hub.link(id,body.dir)
@@ -795,9 +826,9 @@ export function createApp(options={}){
           origin='http://'+host
         }
         if(!hub){
-          hub=new Hub(root,undefined,{grokReady})
+          hub=new Hub(root,o=>setup.invoke(o),{grokReady,availability:availabilityFn,setup})
           ownHub=true
-          readQuota(()=>hub.revision++)
+          if(!options.setup)readQuota(()=>hub.revision++)
         }
         resolveListen(origin)
       })
@@ -805,6 +836,7 @@ export function createApp(options={}){
   }
 
   function close(){
+    setup?.close()
     for(const controller of probes.values())controller.abort()
     for(const ctrl of activeArtifactControllers.values()){
       try{ctrl.abort()}catch{}

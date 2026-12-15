@@ -44,7 +44,7 @@ def build(tmp):
     runtime.mkdir(parents=True)
     engine = app / 'engine'
     engine.mkdir()
-    for name in ('agents','platform','hub','server','refs','autonomous','workspace','ego','visual','plugins'):
+    for name in ('agents','platform','hub','server','refs','autonomous','workspace','ego','visual','plugins','setup','installer','provider'):
         shutil.copyfile(ROOT / (name+'.mjs'), engine / (name+'.mjs'))
     # Copy optional backend modules only when present in the repository.
     for opt in ('orchestration.mjs','framework.mjs','team.mjs','artifacts.mjs','questions.mjs'):
@@ -54,7 +54,7 @@ def build(tmp):
         if extra.is_file():
             shutil.copyfile(extra, engine / extra.name)
     (engine / 'public').mkdir()
-    for name in ('index.html','app.js','diff.js','hub100.js','style.css','vct-embed.js','vct-embed.css'):
+    for name in ('index.html','app.js','welcome.js','diff.js','hub100.js','style.css','vct-embed.js','vct-embed.css'):
         shutil.copyfile(ROOT/'public'/name, engine/'public'/name)
     for name in ('LICENSE','README.md'):
         shutil.copyfile(ROOT/name, app/name)
