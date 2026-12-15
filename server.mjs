@@ -12,7 +12,7 @@ import {Setup} from './setup.mjs'
 import {availability,connections,readQuota,modelChoices,codexEfforts} from './agents.mjs'
 import {executable} from './platform.mjs'
 
-export const APP_VERSION='1.2.0'
+export const APP_VERSION='1.3.0'
 const RELEASES_URL='https://github.com/Bniya-cn/AgentHub/releases'
 const RELEASES_API='https://api.github.com/repos/Bniya-cn/AgentHub/releases/latest'
 
@@ -313,7 +313,7 @@ export function createApp(options={}){
     ?Boolean(options.grokReady)
     :Boolean(key&&webhook&&URL.canParse(webhook)&&new URL(webhook).protocol==='https:')
   const setup=options.setup||(options.hub?null:new Setup(root))
-  const availabilityFn=options.availabilityFn||(setup?id=>setup.available(id):availability)
+  const availabilityFn=options.availabilityFn||(setup?id=>setup.available(id):()=>availability())
   const checkUpdateFn=typeof options.checkUpdateFn==='function'?options.checkUpdateFn:defaultFetchLatestRelease
   const diagnosticsFn=typeof options.diagnosticsFn==='function'?options.diagnosticsFn:null
 
@@ -354,7 +354,7 @@ export function createApp(options={}){
     }
   }
 
-  // Optional 1.2.0 backend modules are loaded lazily so parallel sessions remain decoupled.
+  // Optional 1.3.0 backend modules are loaded lazily so parallel sessions remain decoupled.
   let artifactsLoaded=options.artifactsMod!==undefined
   let artifactsMod=options.artifactsMod!==undefined?options.artifactsMod:null
   let frameworkLoaded=false
@@ -650,7 +650,7 @@ export function createApp(options={}){
       if(req.headers['x-agenthub']!=='local'){res.writeHead(403);res.end();return}
 
       if(req.method==='GET'&&url.pathname==='/api/diagnostics'){
-        const diag=diagnosticsFn?await diagnosticsFn({root}):collectDiagnostics({root,availabilityFn})
+        const diag=diagnosticsFn?await diagnosticsFn({root}):collectDiagnostics({root,availabilityFn:()=>availabilityFn(url.searchParams.get('id'))})
         return json(diag)
       }
       if(req.method==='GET'&&url.pathname==='/api/artifacts'){
@@ -711,7 +711,7 @@ export function createApp(options={}){
         if(project.workspace&&!project.frameworkInfo){
           project.frameworkInfo=resolveFrameworkInfo(project.workspace,project.framework)
         }
-        const diag=diagnosticsFn?await diagnosticsFn({root}):collectDiagnostics({root,availabilityFn})
+        const diag=diagnosticsFn?await diagnosticsFn({root}):collectDiagnostics({root,availabilityFn:()=>availabilityFn(id)})
         return json({
           rev,
           version:APP_VERSION,
@@ -755,6 +755,7 @@ export function createApp(options={}){
           const choices=hub.effectiveModels(id)
           setup.routes.set(trial,Object.fromEntries(selected.filter(a=>routes[a]).map(a=>[a,{...routes[a]}])))
           hub.setModels(trial,'project',Object.fromEntries(selected.filter(a=>!routes[a]&&choices[a]).map(a=>[a,choices[a]])))
+          if(selected[0]!=='claude')hub.configure(trial,{lead:selected[0],strategy:'all',seats:selected.map(agent=>({agent,focus:''}))})
           hub.updateSettings(trial,{userMode:'vibe',autoPlugins:false})
           const task=hub.submit(trial,{key,mode:selected.length===2?'parallel':'chat',room:'group',text,lead:selected[0],peer:selected[1]},true)
           await setup.command(id,{op:'finish'})

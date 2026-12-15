@@ -1,0 +1,32 @@
+{
+  "environment": "隔离本机应用目录；不继承已有 Agent，使用预先下载并核验的官方 Codex 安装包；另接入带认证的本机 llama-server。",
+  "input": "为周末读书会写一句不超过 20 字的邀请语，包含「星河书屋」。",
+  "status": "done",
+  "durationMs": 2665,
+  "runs": [
+    {
+      "role": "方案一",
+      "status": "done",
+      "answer": "星河书屋邀您共读周末，一起品书香。",
+      "model": "qwen3-local-0.6b",
+      "input": 99,
+      "output": 15
+    },
+    {
+      "role": "方案二",
+      "status": "done",
+      "answer": "星河书屋邀您共读周末。",
+      "model": "qwen3-local-0.6b",
+      "input": 100,
+      "output": 11
+    },
+    {
+      "role": "合稿",
+      "status": "done",
+      "answer": "星河书屋邀您共读周末。",
+      "model": "qwen3-local-0.6b",
+      "input": 132,
+      "output": 11
+    }
+  ]
+}

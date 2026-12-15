@@ -12,9 +12,9 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("AgentHub")]
 [assembly: AssemblyProduct("AgentHub")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
-[assembly: AssemblyInformationalVersion("1.2.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyInformationalVersion("1.3.0")]
 
 internal sealed class AgentHub : Form
 {
@@ -57,7 +57,7 @@ internal sealed class AgentHub : Form
     {
         Uri parsed;
         if (!Uri.TryCreate(raw, UriKind.Absolute, out parsed)) return false;
-        if (parsed.Scheme == Uri.UriSchemeHttps && Array.IndexOf(new [] { "auth.openai.com", "chatgpt.com", "accounts.x.ai", "grok.com", "cursor.com", "www.cursor.com", "auth.cursor.com" },parsed.Host)>=0) return true;
+        if (parsed.Scheme == Uri.UriSchemeHttps && Array.IndexOf(new [] { "auth.openai.com", "chatgpt.com", "accounts.x.ai", "grok.com", "cursor.com", "www.cursor.com", "auth.cursor.com", "developers.openai.com", "code.claude.com", "antigravity.google" },parsed.Host)>=0) return true;
         if (parsed.Scheme == Uri.UriSchemeHttps && string.Equals(parsed.Host, "github.com", StringComparison.OrdinalIgnoreCase) && parsed.AbsolutePath.StartsWith("/Bniya-cn/AgentHub/", StringComparison.Ordinal)) {
             return true;
         }

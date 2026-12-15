@@ -92,7 +92,7 @@ export class Hub{
     this.browseFn=typeof options.browseForTask==='function'?options.browseForTask:browseForTask
     const rawMaxQ=Number(options.maxQuestions)
     this.maxQuestions=Number.isInteger(rawMaxQ)&&rawMaxQ>=1&&rawMaxQ<=10?rawMaxQ:MAX_TASK_QUESTIONS
-    this.availabilityFn=options.availability||availability
+    this.availabilityFn=options.availability||(()=>availability())
     this.connections=options.connections||connections
     this.detectFrameworkFn=typeof options.detectFramework==='function'?options.detectFramework:null
     this.visualOptions=options.visualOptions||{}

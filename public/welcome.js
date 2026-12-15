@@ -4,7 +4,7 @@ export function openWelcome({project,initial,available,action,esc,avatar,labels,
  const request=(op,extra={})=>action({id,action:'setup',op,confirm:true,...extra})
  const docs={antigravity:'https://antigravity.google/docs/getting-started/?tab=cli',cursor:'https://cursor.com/docs/cli/installation',claude:'https://code.claude.com/docs/en/overview',codex:'https://developers.openai.com/codex/cli/'}
  let setup=initial,step=0,agent='codex',profile,models=[],poll,busy=false
- let selected=[],authURL='',lastStatus=''
+ let selected=[],authURL='',preset=false
  const key=crypto.randomUUID()
  modal('接入向导','<div class="welcome"></div>','',true,'onboarding')
  const root=dialog.querySelector('.welcome')
@@ -23,7 +23,7 @@ export function openWelcome({project,initial,available,action,esc,avatar,labels,
  const heading=(title,subtitle)=>'<h3>'+esc(title)+'</h3><p>'+esc(subtitle)+'</p>'
  const options=ids=>ids.map(m=>'<option value="'+esc(m)+'">'+esc(m)+'</option>').join('')
  const nav=buttons=>'<div class="welcomeNav">'+buttons+'</div>'
- const localName=a=>setup.agents[a].api?'API · '+labels[a]+' 席':labels[a]
+ const localName=a=>setup.agents[a].api?({codex:'API 主持',cursor:'API 复核',antigravity:'API 创作',claude:'API 执行'})[a]:labels[a]
  function draw(){
   if(!alive())return
   clearTimeout(poll)
@@ -32,7 +32,7 @@ export function openWelcome({project,initial,available,action,esc,avatar,labels,
   if(step===0){
    content=heading(setup.first?'先接入一位 AI 成员':'管理这台设备的连接','选择已安装的工具，或用自己的模型服务直接开始。')+
     '<div class="welcomeGrid">'+Object.entries(setup.agents).map(([a,s])=>{
-     const status=s.api?'已连接 · '+s.api.host:s.missing?'原路径失效':s.path?(available[a]?'已找到 · 可验证':'待配置服务'):a==='codex'&&setup.installSupported?'可一键安装':'未发现命令'
+     const status=s.api?'已连接 · '+s.api.host:s.missing?'原路径失效':s.path?(s.configured?'已找到 · 可验证':'待配置服务'):a==='codex'&&setup.installSupported?'可一键安装':'未发现命令'
      return '<button type="button" data-setup="member" data-agent="'+a+'">'+avatar(a)+'<span><b>'+esc(labels[a])+'</b><small>'+esc(status)+'</small></span><i>›</i></button>'
     }).join('')+'</div>'+
     '<button type="button" data-setup="api" class="apiEntry"><span class="apiMark">API</span><span><b>连接模型服务</b><small>用服务地址和密钥接入，无需安装成员工具</small></span><i>›</i></button>'+
@@ -45,11 +45,11 @@ export function openWelcome({project,initial,available,action,esc,avatar,labels,
     nav(back()+btn('connect','验证并读取模型',true))
   }else if(step===1){
    content=heading(labels[agent],item.api?'此项目正在使用 '+item.api.host+'。断开后可重新选择本机工具。':item.path?'已检测到工具。登录后验证连接，或直接读取模型。':'选择已有工具，或按下面的方式安装。')
-   if(item.api)content+=nav(back()+btn('disconnect','断开 API')+btn('verify','测试连接',true))
+   if(item.api)content+=nav(back()+btn('disconnect','断开 API')+btn('verify','测试连接')+btn('models','刷新模型',true))
    else{
     const managed=agent==='codex'&&setup.installSupported
     content+='<div class="setupBox"><b>本机工具</b><small>'+esc(item.path||'未检测到 '+item.command)+'</small>'+
-      nav((managed?btn('install',item.path?'修复独立副本':'安装 Codex',!item.path):'')+'<a target="_blank" rel="noopener noreferrer" href="'+docs[agent]+'">官方安装说明 ↗</a>')+
+      nav((managed?btn('install',item.path||item.missing?'修复独立副本':'安装 Codex',!item.path):'')+(item.missing?btn('auto','自动修复路径'):'')+'<a target="_blank" rel="noopener noreferrer" href="'+docs[agent]+'">官方安装说明 ↗</a>')+
       (managed?'<small>从官方 npm 包下载并校验，只安装到工作台的工具目录。不会修改系统环境或覆盖原安装。</small>':'')+
       '<details><summary>手动选择安装位置</summary><input id="cliPath" aria-label="命令路径" placeholder="选择 '+item.command+' 文件，或粘贴完整路径">'+nav(btn('pick','选择文件')+btn('path','验证并使用')+(item.custom?btn('auto','恢复自动检测'):''))+'</details></div>'
     if(item.path){
@@ -62,7 +62,7 @@ export function openWelcome({project,initial,available,action,esc,avatar,labels,
   else if(step===2){
    const external=agent==='api'
    const choices=external?profile.models:models
-   content=heading(external?'选择模型和分工':'选择本项目的默认模型',external?'在当前项目中使用所选服务，成员席位上的本机工具暂时停用。下次退出后密钥不保留。':'从当前工具读取的型号中选择，保存后用于新任务。')+
+   content=heading(external?'选择模型和分工':'选择本项目的默认模型',external?'在当前项目中使用所选服务，成员席位上的本机工具暂时停用。退出工作台后需重新验证密钥。':preset?'本机 DeepSeek 使用预设型号。账号是否可用请通过测试连接确认。':'从当前工具读取的型号中选择，保存后用于新任务。')+
     '<label>模型<select id="welcomeModel">'+options(choices)+'</select></label>'+
     (external?'<div id="binding"></div><p>调用时会将任务、必要的项目上下文和所选引用发给该服务。文本接口不支持生图。</p>':'')+
     nav(back()+btn('choose','保存并继续',true))
@@ -133,7 +133,7 @@ export function openWelcome({project,initial,available,action,esc,avatar,labels,
     }else{
      await request('choose',{agent,model})
      selected=[agent]
-     const peer=Object.keys(available).find(a=>a!==agent&&a!=='claude'&&available[a])
+    const peer=Object.keys(setup.agents).find(a=>a!==agent&&a!=='claude'&&setup.agents[a].configured)
      if(peer&&agent!=='claude')selected.push(peer)
     }
     await refresh(true);setup=await request('status')
@@ -159,7 +159,7 @@ export function openWelcome({project,initial,available,action,esc,avatar,labels,
    }
    if(op==='models'){
     note('正在读取可用型号…')
-    models=(await request('models',{agent})).models
+    const list=await request('models',{agent});models=list.models;preset=!!list.preset
     step=2;draw();return
    }
    if(op==='install')showJob({status:'installing',message:'准备下载并校验…'})

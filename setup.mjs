@@ -1,6 +1,5 @@
 import {accessSync,constants,existsSync,readFileSync,statSync,mkdirSync} from 'node:fs'
 import {basename,isAbsolute,join} from 'node:path'
-import {homedir} from 'node:os'
 import {randomUUID} from 'node:crypto'
 import {execFile,spawn} from 'node:child_process'
 import {promisify} from 'node:util'
@@ -63,6 +62,7 @@ export class Setup{
   mkdirSync(root,{recursive:true,mode:0o700})
   this.file=join(root,'setup.json')
   this.config=existsSync(this.file)?JSON.parse(readFileSync(this.file,'utf8')):{paths:{},finished:existsSync(join(root,'projects.sqlite'))}
+  if(!existsSync(this.file))this.save()
  }
  save(){replaceFile(this.file,JSON.stringify(this.config))}
  close(){
@@ -88,12 +88,13 @@ export class Setup{
  selected(id){
   return Object.fromEntries(Object.entries(this.routes.get(id)||{}).map(([agent,r])=>[agent,{model:r.model}]))
  }
- snapshot(id){
+ snapshot(id,withLogin=false){
   const active=this.routes.get(id)||{}
+  const configured=this.available(id)
   return {first:!this.config.finished,installSupported,agents:Object.fromEntries(agents.map(a=>{
    const path=this.resolve(a),r=active[a]
-   return [a,{path:path||'',custom:!!this.config.paths[a],missing:!!this.config.paths[a]&&!path,command:binNames[a],
-    live:!!this.liveModels[a],job:this.jobs.get(a)||null,api:r?{host:new URL(r.endpoint).host,model:r.model}:null}]
+   return [a,{configured:configured[a],path:path||'',custom:!!this.config.paths[a],missing:!!this.config.paths[a]&&!path,command:binNames[a],
+    live:!!this.liveModels[a],job:this.jobs.get(a)?.status==='login'&&!withLogin?{status:'login',message:'正在登录'}:this.jobs.get(a)||null,api:r?{host:new URL(r.endpoint).host,model:r.model}:null}]
   }))}
  }
  async invoke(options){
@@ -110,6 +111,7 @@ export class Setup{
  async refresh(agent){
   const path=this.resolve(agent)
   if(!path)throw Error('尚未找到该工具，请先安装或选择文件。')
+  if(agent==='claude')return {models:modelChoices.claude,preset:true}
   let models=[]
   if(agent==='codex'){
    models=await codexModels(path,this.control.signal)
@@ -158,10 +160,11 @@ export class Setup{
  }
  async command(id,body){
   const {op,agent}=body
-  if(op==='status')return this.snapshot(id)
+  if(op==='status')return this.snapshot(id,true)
   if(op==='finish'){this.config.finished=true;this.save();return {ok:true}}
   if(body.confirm!==true)throw Error('请确认接入操作。')
   if(op==='connect'){
+   this.pending.delete(id)
    const endpoint=apiEndpoint(body.endpoint)
    if(typeof body.token!=='string'||body.token.length>4096||/[\r\n]/.test(body.token))throw Error('请检查密钥。')
    const profile={endpoint,token:body.token.trim(),ticket:randomUUID()}
@@ -223,7 +226,7 @@ export class Setup{
    }
   }
   if(op==='path'){
-   let path=body.path
+   const path=body.path
    if(path===null)delete this.config.paths[agent]
    else{
     if(!validPath(path,agent))throw Error('请选择名称为 '+binNames[agent]+' 的可执行文件。')
@@ -232,6 +235,7 @@ export class Setup{
     this.config.paths[agent]=path
    }
    delete this.liveModels[agent]
+   this.jobs.delete(agent)
    this.save()
    return {ok:true}
   }

@@ -11,7 +11,7 @@ import {
  normalizeTaskAnswers,normalizeTaskBrowse,countPendingTasks
 } from './hub100.js'
 import {openWelcome} from './welcome.js'
-const APP_VERSION='1.2.0'
+const APP_VERSION='1.3.0'
 const $=selector=>document.querySelector(selector)
 const glyphs={
  models:'M3 7h5m4 0h9M3 17h9m4 0h5M12 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M16 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
@@ -44,6 +44,7 @@ const members=['codex','claude','cursor','antigravity']
 const nativeNames={...names}
 const apiNames={codex:'API 主持',cursor:'API 复核',antigravity:'API 创作',claude:'API 执行'}
 const source={codex:'Codex CLI',claude:'DeepSeek',cursor:'Grok Build 统一 CLI',antigravity:'Google Antigravity'}
+const nativeSource={...source}
 const delivery={sending:'正在发送',accepted:'Webhook 已接收，去 Grok Bot 核对结果',declined:'Webhook 未接受请求',unknown:'投递结果未知，请先检查 Grok Bot，勿重复发送'}
 const external=['外部交接','复制任务说明并手动回填','relay']
 function connection(a){
@@ -576,7 +577,11 @@ async function refresh(force=false,id=project?.id||''){
   }
   const prevProjectId=project?.id||''
   state=data;project=data.project;rev=data.rev
-  for(const a of members)names[a]=state.setup?.agents[a]?.api?apiNames[a]:nativeNames[a]
+  for(const a of members){
+   const api=state.setup?.agents[a]?.api
+   names[a]=api?apiNames[a]:nativeNames[a]
+   source[a]=api?'外接 API · '+api.host:nativeSource[a]
+  }
   pruneProjectQuestionStates(project)
   if(prevProjectId&&prevProjectId!==project.id){
    artifactTextCache.clear()
@@ -1399,7 +1404,7 @@ function timeline(t,i){
  ${renderBrowseSource(t)}
  ${renderAnswerHistory(t)}
  ${t.runs.map((r,j)=>`<section class="reply">
- ${avatar(r.agent)}<div><div class="who"><strong>${names[r.agent]}</strong>${r.agent==='claude'?'<span class="model">DeepSeek</span>':''} <small>${esc(r.role)}</small>${r.requestedModel?'<small class="modelBadge">'+esc(r.modelReported?r.model:'指定 '+r.requestedModel)+'</small>':''}<time>${time(r.start)}</time></div>
+ ${avatar(r.agent)}<div><div class="who"><strong>${t.apiBindings?.[r.agent]?apiNames[r.agent]:nativeNames[r.agent]}</strong>${r.agent==='claude'&&!t.apiBindings?.claude?'<span class="model">DeepSeek</span>':''} <small>${esc(r.role)}</small>${r.requestedModel?'<small class="modelBadge">'+esc(r.modelReported?r.model:'指定 '+r.requestedModel)+'</small>':''}<time>${time(r.start)}</time></div>
  ${t.mode==='external'?'':vibe?'<details class="techFold"><summary>展开执行过程 · '+duration(r)+'</summary>'+trace(r,false,t)+'</details>':trace(r,false,t)}
  ${r.answer?`${renderAnswer(r,vibe)}<div class="replytools">${act('copy','复制',icon('copy',13)+'复制','textbtn',r.id)}${dm?act('share','转入项目群',icon('relay',14)+'转入项目群','textbtn',r.id):''}</div>`:r.status==='running'?'':'<small>'+(redirected(t,r)?'已按插话重新开始':statuses[r.status])+'</small>'}
  ${r.handoff?`<div class="transfer">${icon('arrow',15)}<div><b>交给 ${names[t.peer]}</b>${esc(r.handoff)}</div></div>`:''}
@@ -3060,7 +3065,7 @@ async function showDiagnostics(autoFetch=true){
  if(autoFetch&&!diagLoading){
   diagLoading=true
   try{
-   diagCache=await request('diagnostics')
+   diagCache=await request('diagnostics?id='+encodeURIComponent(project.id))
   }catch(err){
    toast('依赖诊断读取失败：'+err.message)
   }finally{
@@ -3618,10 +3623,10 @@ function showModels(){
   box.innerHTML=members.map(agent=>{
    const chosen=draft[scope][agent],base=draft.global[agent]
    const fallback=local?'跟随全局 · '+(base?modelLabel(base):original[agent]):original[agent]
-   const label=names[agent]+(agent==='claude'?' · DeepSeek':'')
+   const label=local&&state.setup?.agents[agent]?.api?apiNames[agent]:nativeNames[agent]+(agent==='claude'?' · DeepSeek':'')
    const provider=local&&state.setup?.agents[agent]?.api
    const options=(provider?'':option('',fallback,chosen?.model||''))+(local?cfg.choices:cfg.globalChoices||cfg.choices)[agent].map(m=>option(m,m,chosen?.model)).join('')
-   const effort=agent==='codex'&&chosen?'<label class="thinkLevel">思考强度<select id="modelEffort">'+option('','跟随任务',chosen.effort||'')+cfg.efforts.map(v=>option(v,effortLabels[v],chosen.effort)).join('')+'</select></label>':''
+   const effort=agent==='codex'&&chosen&&!provider?'<label class="thinkLevel">思考强度<select id="modelEffort">'+option('','跟随任务',chosen.effort||'')+cfg.efforts.map(v=>option(v,effortLabels[v],chosen.effort)).join('')+'</select></label>':''
    return '<div class="modelLine"><label for="choose-'+agent+'">'+avatar(agent)+esc(label)+'</label><select id="choose-'+agent+'" data-model="'+agent+'">'+options+'</select>'+effort+'</div>'
   }).join('')
  }

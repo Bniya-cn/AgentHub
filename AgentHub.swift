@@ -150,7 +150,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigation
 
     // Restrict browser handoff strictly to official GitHub release links or loopback preview URLs.
     func isAllowedExternal(_ url: URL) -> Bool {
-        if url.scheme == "https", let host = url.host, ["auth.openai.com","chatgpt.com","accounts.x.ai","grok.com","cursor.com","www.cursor.com","auth.cursor.com"].contains(host) { return true }
+        if url.scheme == "https", let host = url.host, ["auth.openai.com","chatgpt.com","accounts.x.ai","grok.com","cursor.com","www.cursor.com","auth.cursor.com","developers.openai.com","code.claude.com","antigravity.google"].contains(host) { return true }
         if url.scheme == "https" && url.host == "github.com" && url.path.hasPrefix("/Bniya-cn/AgentHub/") {
             return true
         }
