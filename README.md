@@ -270,6 +270,8 @@ cd AgentHub-1L
 AGENTHUB_DATA="$(mktemp -d)" AGENTHUB_PORT=48749 node server.mjs
 ```
 
+**macOS 临时目录限制**　请保留系统默认的 `TMPDIR`。共享临时目录读取限制覆盖 `/tmp`、`/var/folders` 和对应的 `/private` 路径。若将 `TMPDIR` 改到普通工作目录，子进程可能读到其中的其他临时文件。
+
 上述命令适用于 macOS 的终端。打开 [本机预览工作台](http://127.0.0.1:48749/)。每次运行都会创建新的临时数据目录，请勿用它保存正式工作。服务只监听本机回环地址。按 Ctrl+C 结束。可用 `AGENTHUB_PORT` 和 `AGENTHUB_DATA` 指定独立测试端口及数据目录，不要让两个进程共用一个数据目录。
 
 ```sh
