@@ -1,8 +1,9 @@
 <p align="center"><img src="docs/images/icon.png" width="88" alt="AgentHub 应用图标"></p>
 <h1 align="center">AgentHub</h1>
-<p align="center">把 Codex、Claude Code、Cursor 和 Antigravity 请进同一个项目群。</p>
+<p align="center">在一个项目里与 Codex、Claude Code、Cursor 和 Antigravity 分工，比较回答，审阅改动。</p></p>
 <p align="center">
-  <a href="https://github.com/Bniya-cn/AgentHub/releases/latest">下载桌面版</a> ·
+  <a href="https://github.com/Bniya-cn/AgentHub/releases/latest">下载稳定版</a> ·
+  <a href="#单窗口预览">1L 单窗口预览</a> ·
   <a href="#先跑一次协作">先跑一次协作</a> ·
   <a href="#项目分工">项目分工</a> ·
   <a href="#点选预览">点选预览</a> ·
@@ -20,9 +21,27 @@
 
 *真实运行截图：四位成员一起核对报名截止时间。上方显示分工路线，右侧可以打开每一步的执行记录。本文截图来自 macOS 上的实际工作台，部分取自此前版本。*
 
-**当前版本 1.3.0** · [查看 1.3.0 图文更新](docs/releases/v1.3.0.md) · [历次更新](CHANGELOG.md)
+**稳定版 1.3.0** · [查看 1.3.0 图文更新](docs/releases/v1.3.0.md) · [历次更新](CHANGELOG.md)
+
+## 单窗口预览
+
+**1L 是[源码预览版](https://github.com/Bniya-cn/AgentHub/tree/preview/1l#从源码运行)。** 上方下载按钮仍提供稳定版。预览版需要 Node.js 26 和至少一个已登录的 CLI。源码启动会调用你配置的服务，可能产生费用。请使用独立数据目录和样例工程。
+
+**试一次中途纠偏**　进入项目，点一位成员打开私聊，发送「请给报名页写三套布局方案，逐一说明取舍」。在回复完成前，点运行卡片上的「调整方向」，补充「只保留手机端方案，先给出标题与按钮的间距」。在同一条对话中查看更新后的结果。任务结束后可直接发下一条消息。
+
+调整方向会停止当前步骤，带上原任务与补充要求重新执行，可能增加一次调用。适用于普通私聊、工作群与关联执行。自主开发和图像生成暂不支持。
+
+| 你要做的事 | 在哪里操作 |
+| --- | --- |
+| 找回昨天的一条私聊 | 点左上角项目名，选「按时间」看最近活动，或选「按项目」查看同一工程下的独立对话。 |
+| 让同一项目默认只读 | 在已绑定文件夹的项目里打开「项目权限」，选择只读。后续群聊与私聊共用默认值，运行中的任务和成员自身的限制保持不变。 |
+| 只让成员看指定的指南 | 手动选择插件并用「/ Skill」引用指南，在「整理本轮」里移除插件，保留指南。打开「本轮预览」，发送后核对回执应显示「手动 0 项」和明确引用。 |
+
+「整理本轮」只调整当前草稿，取消会保留原选择。移除引用不会删除文件或卸载插件。回执中的指南清单记录提供给成员的内容，工具是否运行请看执行记录。
 
 ## 安装
+
+这里介绍稳定版。要试用本分支，请跳到[从源码运行](#从源码运行)。
 
 **第一次使用，先看左侧「接入向导」。** 新设备首次启动会自动打开。只想试用可以选择「连接模型服务」，不必先装四个成员。已有项目不会自动弹窗。
 
@@ -38,10 +57,10 @@
 
 | 工作台成员 | 本机需要的命令 | 当前适配 |
 | --- | --- | --- |
-| Codex | `codex` | 工作群默认使用 `gpt-6.3-astra`，推理强度 high。生图要求当前 CLI 和账号支持内置图片工具。 |
-| Claude Code | `claude` | 此版针对 DeepSeek 适配，检查 `ANTHROPIC_BASE_URL` 或用户设置中的地址是否为 `https://api.deepseek.com`，默认调用 `deepseek-flash[1m]`。 |
-| Cursor | `cursor-agent` | 按 Grok Build 统一 CLI 的流式事件接入，不会直接操控编辑器窗口。 |
-| Antigravity | `agy` | 工作群默认使用 `gemini-4-neon-high`；工程改动与自主开发使用 `gemini-4-neon-xhigh`。 |
+| Codex | `codex` | 工作群默认使用 `gpt-6.3-astra`，推理强度 high。macOS 绑定工作区后支持命名权限配置隔离下的沙盒读写与 Diff 审批回写（Windows 当前默认故障闭合为只读）。生图要求当前 CLI 和账号支持内置图片工具。 |
+| Claude Code | `claude` | 支持 Anthropic 官方账号默认总指挥（动态读取账号可用模型与思考强度），全程严格无盘零中文隔离并经后台静默翻译通道（默认 `gemini-4-hydrogen-medium`，支持自动降级）；旧版 DeepSeek 配置仍保留生产执行席兼容。 |
+| Cursor | `cursor-agent` | 按 Grok Build 统一 CLI 的流式事件接入，macOS 绑定工作区后在 `sandbox-exec` 隔离包装器内支持安全沙盒读写（Windows 当前默认故障闭合为只读，直至原生 Windows 隔离验收完成）。 |
+| Antigravity | `agy` | 工作群默认使用 `gemini-4-neon-high`；工程改动与自主开发使用 `gemini-4-neon-xhigh`；macOS 绑定工作区后在 `sandbox-exec` 隔离包装器内支持沙盒读写与 Diff 审批回写（Windows 当前默认故障闭合为只读）。 |
 
 先在终端确认对应命令可以登录和回答。macOS 优先检查 `~/.local/bin`，再查 PATH；Windows 支持用户目录和 PATH 中的原生命令、npm 命令入口。模型名和参数见 [agents.mjs](agents.mjs)。安装 CLI 不代表账号有对应模型或额度。
 
@@ -246,12 +265,12 @@
 安装 Git 和 Node.js 26。服务端只用 Node 内置模块，不需要安装 npm 依赖。先退出正在运行的桌面版，再执行：
 
 ```sh
-git clone https://github.com/Bniya-cn/AgentHub.git
-cd AgentHub
-node server.mjs
+git clone --branch preview/1l --single-branch https://github.com/Bniya-cn/AgentHub.git AgentHub-1L
+cd AgentHub-1L
+AGENTHUB_DATA="$(mktemp -d)" AGENTHUB_PORT=48749 node server.mjs
 ```
 
-打开 [本机工作台](http://127.0.0.1:48739/)。服务只监听本机回环地址。按 Ctrl+C 结束。可用 `AGENTHUB_PORT` 和 `AGENTHUB_DATA` 指定独立测试端口及数据目录，不要让两个进程共用一个数据目录。
+上述命令适用于 macOS 的终端。打开 [本机预览工作台](http://127.0.0.1:48749/)。每次运行都会创建新的临时数据目录，请勿用它保存正式工作。服务只监听本机回环地址。按 Ctrl+C 结束。可用 `AGENTHUB_PORT` 和 `AGENTHUB_DATA` 指定独立测试端口及数据目录，不要让两个进程共用一个数据目录。
 
 ```sh
 node --test "test/*.test.mjs"

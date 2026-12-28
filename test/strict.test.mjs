@@ -8,7 +8,7 @@ import vm from 'node:vm'
 import {Hub} from '../hub.mjs'
 import {createApp} from '../server.mjs'
 import {runVisualCheck} from '../visual.mjs'
-import {resolveProjectFramework,pickPeerAgent,COUNCIL_MEMBERS,isCouncilMember} from '../public/hub100.js'
+import {resolveProjectFramework,pickPeerAgent,COUNCIL_MEMBERS,isCouncilMember,pluginSendFields,createComposerStore,effectivePluginChoice} from '../public/hub100.js'
 
 const REPO_ROOT=new URL('..',import.meta.url)
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
@@ -160,6 +160,7 @@ function extractJsBlock(src,needle,openCh='{',closeCh='}'){
 function createVisualUiHarness(){
   const appSrc=readFileSync(new URL('./public/app.js',REPO_ROOT),'utf8')
   const blocks=[
+    ...['keepComposer','captureSend','settleSend','pluginState'].map(k=>extractJsBlock(appSrc,'function '+k+'(','{','}')),
     extractJsBlock(appSrc,'function visualState(','{','}'),
     extractJsBlock(appSrc,'function updateVisualSubmitState(','{','}'),
     extractJsBlock(appSrc,'function renderVisualDock(','{','}'),
@@ -230,10 +231,10 @@ function createVisualUiHarness(){
     selected:'',
     tab:'detail',
     library:null,
-    pendingVisualSend:null,
+    viewGeneration:1, pendingSends:new Map(), replyDrafts:new Map(), pluginSendFields, effectivePluginChoice,
     visualSessions:new Map(),
     pluginDrafts:new Map(),
-    drafts:new Map(),
+    drafts:createComposerStore(),
     references:new Map(),
     autoTests:new Map(),
     artifactView:{compareBase:'',compareNext:'',compareFile:''},
@@ -251,7 +252,6 @@ function createVisualUiHarness(){
     act:(a,title,html,cls='',id='')=>`<button type="button" title="${title}" class="${cls}" data-action="${a}" data-id="${id}">${html}</button>`,
     repoName:dir=>dir?String(dir).replace(/[\\/]+$/,'').split(/[\\/]/).pop()||'':'',
     isVibe:()=>sandbox.project?.userMode==='vibe',
-    pluginState:()=>({mode:'auto',skills:[]}),
     attached:()=>[],
     draftKey:()=>`${sandbox.project?.id||''}:${sandbox.room}`,
     ensureCatalog:()=>{},
@@ -579,11 +579,14 @@ test('前端点选预览「严格验收」复选框：默认关闭、清晰说�
   // 2. Submit with strict OFF sends visual.strict === false.
   const pickA={selector:'#hero-title',tag:'h1',text:'旧标题',placeholder:'',styles:{},entry:'index.html'}
   ui.state('proj-a').pick=pickA
+  ui.sandbox.pluginDrafts.set('proj-a:group',{mode:'manual',skills:[]})
   ui.state('proj-a').prompt='把标题改成新标题'
   ui.render()
   await ui.submit()
   assert.equal(ui.sentActions.length,1)
   assert.equal(ui.sentActions[0].mode,'visual')
+  assert.deepEqual(ui.sentActions[0].pluginSelection,{mode:'manual',skills:[]})
+  assert.equal(ui.sandbox.pluginDrafts.has('proj-a:group'),false)
   assert.strictEqual(ui.sentActions[0].visual.strict,false)
 
   // 3. Toggle ON via real change listener -> Project A updates UI to enabled and submits visual.strict === true.
@@ -599,6 +602,7 @@ test('前端点选预览「严格验收」复选框：默认关闭、清晰说�
   await ui.submit()
   assert.equal(ui.sentActions.length,2)
   assert.strictEqual(ui.sentActions[1].visual.strict,true)
+  assert.deepEqual(ui.sentActions[1].pluginSelection,{mode:'auto',skills:[]})
 
   // 4. Per-project isolation: switching to Project B starts default OFF and submits visual.strict === false.
   ui.setProject(projB)

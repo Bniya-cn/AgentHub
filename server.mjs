@@ -1,18 +1,41 @@
 import {createServer} from 'node:http'
-import {readFileSync,statSync,lstatSync,accessSync,realpathSync,mkdtempSync,rmSync,constants as fsConstants} from 'node:fs'
+import {readFileSync,statSync,accessSync,realpathSync,mkdtempSync,rmSync,mkdirSync,appendFileSync,renameSync,constants as fsConstants} from 'node:fs'
 import {homedir,tmpdir} from 'node:os'
 import {join,resolve,basename} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {randomUUID} from 'node:crypto'
+import {randomUUID,createHash} from 'node:crypto'
+import {createInterface} from 'node:readline'
 import {catalog,readRef,folder} from './refs.mjs'
 import {inspectWorkspace} from './workspace.mjs'
 import {inspectEgo} from './ego.mjs'
+import {detectWorkspaceFramework} from './framework.mjs'
 import {Hub} from './hub.mjs'
 import {Setup} from './setup.mjs'
 import {availability,connections,readQuota,modelChoices,codexEfforts} from './agents.mjs'
 import {executable} from './platform.mjs'
+import {closeProcessRegistry} from './process.mjs'
 
 export const APP_VERSION='1.3.0'
+const MAX_ENGINE_LOG_BYTES=2*1024*1024
+
+export function computeTokenProof(token){
+  if(typeof token!=='string'||!token)return ''
+  return createHash('sha256').update('agenthub-health:'+token).digest('hex')
+}
+
+export function appendEngineLog(root,message){
+  try{
+    const dir=join(root,'logs')
+    mkdirSync(dir,{recursive:true,mode:0o700})
+    const file=join(dir,'engine.log')
+    const st=statSync(file,{throwIfNoEntry:false})
+    if(st&&st.size>=MAX_ENGINE_LOG_BYTES){
+      try{renameSync(file,join(dir,'engine.log.1'))}catch{}
+    }
+    const line=`[${new Date().toISOString()}] ${String(message||'').trim()}\n`
+    appendFileSync(file,line,{encoding:'utf8',mode:0o600})
+  }catch{}
+}
 const RELEASES_URL='https://github.com/Bniya-cn/AgentHub/releases'
 const RELEASES_API='https://api.github.com/repos/Bniya-cn/AgentHub/releases/latest'
 
@@ -32,6 +55,7 @@ const assets=new Map([
   ['/welcome.js',['welcome.js','text/javascript']],
   ['/diff.js',['diff.js','text/javascript']],
   ['/hub100.js',['hub100.js','text/javascript']],
+  ['/continuity.js',['continuity.js','text/javascript']],
   ['/style.css',['style.css','text/css']],
   ['/vct-embed.js',['vct-embed.js','text/javascript']],
   ['/vct-embed.css',['vct-embed.css','text/css']]
@@ -102,56 +126,6 @@ export function compareSemver(a,b){
   return 0
 }
 
-function readJsonLimited(file,maxBytes=131072){
-  try{
-    const st=lstatSync(file,{throwIfNoEntry:false})
-    if(!st||st.isSymbolicLink()||!st.isFile()||st.size>maxBytes)return null
-    return JSON.parse(readFileSync(file,'utf8'))
-  }catch{return null}
-}
-
-function hasAnyFile(dir,names){
-  return names.some(name=>Boolean(lstatSync(join(dir,name),{throwIfNoEntry:false})?.isFile()))
-}
-
-// Read-only framework inspection for static, Vite (React/Vue/Svelte), and Next.js workspaces.
-export function detectWorkspaceFramework(dir){
-  const fallback={kind:'static',framework:'static',label:'静态 HTML',defaultEntry:'index.html',autoEntry:false,needsTrustedTools:false,toolLabel:'独立静态预览服务'}
-  if(!dir||typeof dir!=='string')return fallback
-  if(!statSync(dir,{throwIfNoEntry:false})?.isDirectory())return fallback
-  const pkg=readJsonLimited(join(dir,'package.json'))
-  const deps={...(pkg?.dependencies||{}),...(pkg?.devDependencies||{})}
-  const hasNext=Boolean(deps.next)||hasAnyFile(dir,['next.config.js','next.config.mjs','next.config.cjs','next.config.ts','next.config.mts'])
-  if(hasNext){
-    return {
-      kind:'next',
-      framework:'next',
-      label:'Next.js',
-      defaultEntry:'',
-      autoEntry:true,
-      needsTrustedTools:true,
-      toolLabel:'Next.js 本地开发服务'
-    }
-  }
-  const hasVite=Boolean(deps.vite)||hasAnyFile(dir,['vite.config.js','vite.config.mjs','vite.config.cjs','vite.config.ts','vite.config.mts'])
-  if(hasVite){
-    const hasSvelte=Boolean(deps.svelte||deps['@sveltejs/vite-plugin-svelte'])||hasAnyFile(dir,['svelte.config.js','svelte.config.mjs','svelte.config.ts'])
-    if(hasSvelte){
-      return {kind:'vite-svelte',framework:'vite-svelte',label:'Vite · Svelte',defaultEntry:'index.html',autoEntry:false,needsTrustedTools:true,toolLabel:'Vite (Svelte) 本地开发服务'}
-    }
-    const hasVue=Boolean(deps.vue||deps['@vitejs/plugin-vue'])
-    if(hasVue){
-      return {kind:'vite-vue',framework:'vite-vue',label:'Vite · Vue',defaultEntry:'index.html',autoEntry:false,needsTrustedTools:true,toolLabel:'Vite (Vue) 本地开发服务'}
-    }
-    const hasReact=Boolean(deps.react||deps['@vitejs/plugin-react']||deps['@vitejs/plugin-react-swc'])
-    if(hasReact){
-      return {kind:'vite-react',framework:'vite-react',label:'Vite · React',defaultEntry:'index.html',autoEntry:false,needsTrustedTools:true,toolLabel:'Vite (React) 本地开发服务'}
-    }
-    return {kind:'vite',framework:'vite',label:'Vite',defaultEntry:'index.html',autoEntry:false,needsTrustedTools:true,toolLabel:'Vite 本地开发服务'}
-  }
-  return fallback
-}
-
 function sanitizeReleaseUrl(raw){
   if(typeof raw!=='string'||!raw.trim())return RELEASES_URL
   try{
@@ -181,7 +155,7 @@ function scrubMessage(err){
   return raw.replace(/(?:Bearer\s+|sk-)[\w.-]{10,}/gi,'[hidden]').slice(0,400)||'执行失败'
 }
 
-function collectDiagnostics({root,availabilityFn}){
+function collectDiagnostics({root,availabilityFn,setup=null}){
   const avail=availabilityFn()||{}
   const nodeMajor=Number((process.versions.node||'0').split('.')[0])||0
   const nodeOk=nodeMajor>=22
@@ -202,7 +176,7 @@ function collectDiagnostics({root,availabilityFn}){
   const ego=inspectEgo()
   const memberDefs=[
     {id:'codex',label:'Codex',cmd:'codex'},
-    {id:'claude',label:'Claude Code (DeepSeek)',cmd:'claude'},
+    {id:'claude',label:'Claude Code',cmd:'claude'},
     {id:'cursor',label:'Cursor (cursor-agent)',cmd:'cursor-agent'},
     {id:'antigravity',label:'Antigravity (agy)',cmd:'agy'}
   ]
@@ -211,11 +185,12 @@ function collectDiagnostics({root,availabilityFn}){
   for(const m of memberDefs){
     const ok=Boolean(avail[m.id])
     if(ok)readyAgents++
-    const hint=ok?'':m.id==='claude'&&executable('claude')?'已找到 claude，请检查 DeepSeek 服务地址。':
+    const hint=ok?'':m.id==='claude'&&executable('claude')?'已找到 Claude Code，请在接入向导登录并读取模型。':
       '未找到 '+m.cmd+'，请安装命令行工具或检查 PATH，重启工作台后重新检测。'
     memberMap[m.id]={ready:ok,label:m.label,cmd:m.cmd,connection:connections[m.id]||'',hint}
   }
 
+  const tr=setup?.translatorInfo?.()||null
   const items=[
     {
       id:'node',
@@ -251,9 +226,20 @@ function collectDiagnostics({root,availabilityFn}){
         :'未检测到已配置的成员 CLI，请至少安装并登录 1 位成员',
       hint:readyAgents>0
         ?''
-        :'请先安装并登录任意一位 CLI（如 codex、agy、cursor-agent 或配置 DeepSeek 的 claude）。',
+        :'请先安装并登录任意一位 CLI（如 codex、agy、cursor-agent 或 claude）。',
       members:memberMap
     },
+    ...(tr?[{
+      id:'translator',
+      label:'Claude 后台静默翻译通道',
+      required:false,
+      status:tr.ready?'ok':'warn',
+      detail:tr.ready
+        ?'已固定使用 '+(tr.pinned?'Antigravity Hydrogen（'+tr.model+'），不受 Antigravity 模型设置影响':'本机 '+tr.agent+'（'+tr.model+'）')+'；进入 Claude Code 前执行零中文校验，失败自动阻断。'
+        :'未找到后台翻译工具（'+tr.agent+'），发送中文给 Claude Code 时将被安全阻断。',
+      hint:tr.ready?'':'请安装并登录 agy，或在下方切换至其他已授权的本机翻译成员。',
+      translator:tr
+    }]:[]),
     {
       id:'pnpm',
       label:'pnpm 工程工具（可选）',
@@ -307,21 +293,26 @@ export function createApp(options={}){
     ?join(process.env.LOCALAPPDATA||join(homedir(),'AppData','Local'),'AgentHub','Data')
     :join(homedir(),'Library','Application Support','AgentHub-M2'))
   const epoch=randomUUID()
+  const launchToken=typeof options.launchToken==='string'&&options.launchToken.trim()?options.launchToken.trim():''
+  const tokenProof=launchToken?computeTokenProof(launchToken):''
+  const hasValidToken=req=>launchToken
+    ?req.headers['x-agenthub-token']===launchToken
+    :req.headers['x-agenthub']==='local'
   const webhook=options.webhook!==undefined?options.webhook:process.env.AGENTHUB_GROK_URL
   const key=options.key!==undefined?options.key:process.env.AGENTHUB_GROK_KEY
   const grokReady=options.grokReady!==undefined
     ?Boolean(options.grokReady)
     :Boolean(key&&webhook&&URL.canParse(webhook)&&new URL(webhook).protocol==='https:')
-  const setup=options.setup||(options.hub?null:new Setup(root))
-  const availabilityFn=options.availabilityFn||(setup?id=>setup.available(id):()=>availability())
-  const checkUpdateFn=typeof options.checkUpdateFn==='function'?options.checkUpdateFn:defaultFetchLatestRelease
-  const diagnosticsFn=typeof options.diagnosticsFn==='function'?options.diagnosticsFn:null
-
   let boundPort=initialPort
   let host='127.0.0.1:'+boundPort
   let origin='http://'+host
   let hub=options.hub||null
   let ownHub=!options.hub
+  const setup=options.setup||(options.hub?null:new Setup(root,{onChange:()=>{if(hub)hub.revision++}}))
+  const availabilityFn=options.availabilityFn||(setup?id=>setup.available(id):()=>availability())
+  const checkUpdateFn=typeof options.checkUpdateFn==='function'?options.checkUpdateFn:defaultFetchLatestRelease
+  const diagnosticsFn=typeof options.diagnosticsFn==='function'?options.diagnosticsFn:null
+  let discovery
   const probes=new Map()
   async function testConnection({id,agent,confirm}){
     if(confirm!==true||!Object.hasOwn(modelChoices,agent))throw Error('请选择要测试的成员。')
@@ -334,7 +325,10 @@ export function createApp(options={}){
     probes.set(agent,controller)
     const timer=setTimeout(()=>controller.abort(),60000)
     try{
-      const reply=await hub.runner({agent,projectId:id,apiBinding:setup?.bindings(id)[agent],choice,cwd,signal:controller.signal,prompt:'连接测试。请只回复 AgentHub OK，不执行其他操作。'})
+      const probePrompt=agent==='claude'
+        ?'Connection check. Reply only with AgentHub OK and do nothing else.'
+        :'连接测试。请只回复 AgentHub OK，不执行其他操作。'
+      const reply=await hub.runner({agent,projectId:id,apiBinding:setup?.bindings(id)[agent],choice,cwd,signal:controller.signal,localize:false,prompt:probePrompt})
       if(!reply?.answer?.trim())throw Error('empty')
       return {status:'ok',model:reply.modelReported?reply.model:undefined}
     }catch(err){
@@ -357,8 +351,6 @@ export function createApp(options={}){
   // Optional 1.3.0 backend modules are loaded lazily so parallel sessions remain decoupled.
   let artifactsLoaded=options.artifactsMod!==undefined
   let artifactsMod=options.artifactsMod!==undefined?options.artifactsMod:null
-  let frameworkLoaded=false
-  let frameworkMod=null
 
   async function ensureArtifactsMod(){
     if(!artifactsLoaded){
@@ -367,46 +359,6 @@ export function createApp(options={}){
       catch{artifactsMod=null}
     }
     return artifactsMod
-  }
-
-  async function ensureFrameworkMod(){
-    if(!frameworkLoaded){
-      frameworkLoaded=true
-      try{frameworkMod=await import('./framework.mjs')}
-      catch{frameworkMod=null}
-    }
-    return frameworkMod
-  }
-
-  function resolveFrameworkInfo(dir,existing=null){
-    const detected=detectWorkspaceFramework(dir)
-    const mergeExt=(base,ext)=>{
-      if(!ext||typeof ext!=='object')return base
-      const merged={...base,...ext}
-      const k=String(merged.kind||merged.framework||'static').toLowerCase()
-      if(k==='next'||k==='nextjs'){
-        merged.kind='next'
-        merged.framework='next'
-        if(ext.autoEntry===undefined)merged.autoEntry=true
-        if(ext.defaultEntry===undefined)merged.defaultEntry=''
-        if(ext.needsTrustedTools===undefined)merged.needsTrustedTools=true
-      }else if(k!=='static'){
-        if(ext.needsTrustedTools===undefined)merged.needsTrustedTools=true
-        if(ext.defaultEntry===undefined)merged.defaultEntry='index.html'
-      }
-      return merged
-    }
-    if(frameworkMod){
-      const fn=frameworkMod.detectFramework||frameworkMod.inspectFramework||frameworkMod.detectWorkspaceFramework
-      if(typeof fn==='function'){
-        try{
-          const ext=fn(dir)
-          if(ext&&typeof ext==='object')return mergeExt(detected,ext)
-        }catch{}
-      }
-    }
-    if(existing&&typeof existing==='object')return mergeExt(detected,existing)
-    return detected
   }
 
   // Per-server in-memory artifact execution job tracker with abort and recovery metadata.
@@ -487,7 +439,7 @@ export function createApp(options={}){
     artifactRev++
 
     Promise.resolve()
-      .then(()=>mod.executeArtifact({root,id,kind,prompt,agent,models,...(setup?{runner:o=>setup.invoke({...o,projectId:id,apiBinding:binding}),availabilityFn:()=>availabilityFn(id)}:{}),signal:controller.signal}))
+      .then(()=>mod.executeArtifact({root,id,kind,prompt,agent,models,...(setup?{runner:o=>setup.invoke({...o,projectId:id,apiBinding:binding,localize:o.agent==='claude'}),availabilityFn:()=>availabilityFn(id)}:{}),signal:controller.signal}))
       .then(result=>{
         if(job.status!=='running'||controller.signal.aborted)return
         if(!result||typeof result!=='object'||typeof result.id!=='string'){
@@ -608,19 +560,34 @@ export function createApp(options={}){
         res.setHeader('Content-Type',asset[1]+'; charset=utf-8')
         return res.end(readFileSync(new URL('./public/'+asset[0],import.meta.url)))
       }
-      if(url.pathname==='/health')return json({app:'AgentHub-M4',version:APP_VERSION,epoch})
-      if(req.method==='GET'&&url.pathname==='/api/picture'&&req.headers['sec-fetch-site']==='same-origin'){
-        const data=hub.artwork(url.searchParams.get('id'),url.searchParams.get('task'))
-        res.writeHead(200,{'Content-Type':'image/png','Cross-Origin-Resource-Policy':'same-origin'})
-        res.end(data);return
+      if(url.pathname==='/health')return json({app:'AgentHub-M4',version:APP_VERSION,epoch,...(tokenProof?{tokenProof}:{})})
+      const sendCachedBinary=(data,contentType,extraHeaders={})=>{
+        const etag='"sha256-'+createHash('sha256').update(data).digest('hex').slice(0,24)+'"'
+        const headers={
+          'Content-Type':contentType,
+          'Content-Length':data.length,
+          'ETag':etag,
+          'Cache-Control':'private, max-age=3600, must-revalidate',
+          'Cross-Origin-Resource-Policy':'same-origin',
+          ...extraHeaders
+        }
+        if(req.headers['if-none-match']===etag){
+          res.writeHead(304,{'ETag':etag,'Cache-Control':headers['Cache-Control'],'Cross-Origin-Resource-Policy':'same-origin'})
+          res.end();return
+        }
+        res.writeHead(200,headers)
+        res.end(data)
       }
-      if(req.method==='GET'&&url.pathname==='/api/evidence'&&req.headers['sec-fetch-site']==='same-origin'){
+      if(req.method==='GET'&&url.pathname==='/api/picture'&&(hasValidToken(req)||(!launchToken&&req.headers['sec-fetch-site']==='same-origin'))){
+        const data=hub.artwork(url.searchParams.get('id'),url.searchParams.get('task'))
+        sendCachedBinary(data,'image/png');return
+      }
+      if(req.method==='GET'&&url.pathname==='/api/evidence'&&(hasValidToken(req)||(!launchToken&&req.headers['sec-fetch-site']==='same-origin'))){
         const data=hub.evidence(url.searchParams.get('id'),url.searchParams.get('task'),url.searchParams.get('file'))
-        res.writeHead(200,{'Content-Type':'image/png','Cross-Origin-Resource-Policy':'same-origin'})
-        res.end(data);return
+        sendCachedBinary(data,'image/png');return
       }
       if(req.method==='GET'&&url.pathname==='/api/artifacts/file'){
-        const allowedRead=req.headers['x-agenthub']==='local'||req.headers['sec-fetch-site']==='same-origin'
+        const allowedRead=hasValidToken(req)||(!launchToken&&req.headers['sec-fetch-site']==='same-origin')
         if(!allowedRead){res.writeHead(403);res.end();return}
         const id=url.searchParams.get('id')
         hub.project(id)
@@ -634,24 +601,30 @@ export function createApp(options={}){
         const forceDownload=url.searchParams.get('download')==='1'
         const inline=!forceDownload&&SAFE_INLINE_MIMES.has(mime)
         // Sandbox CSP + nosniff + attachment for active formats prevents script execution on the workbench origin.
-        res.writeHead(200,{
-          'Content-Type':mime,
-          'Content-Length':out.data.length,
+        const secHeaders={
           'Content-Disposition':contentDispositionHeader(file,inline),
           'Content-Security-Policy':"default-src 'none'; sandbox",
           'Cross-Origin-Resource-Policy':'same-origin',
           'Referrer-Policy':'no-referrer',
-          'X-Content-Type-Options':'nosniff',
+          'X-Content-Type-Options':'nosniff'
+        }
+        if(inline&&mime.startsWith('image/')){
+          sendCachedBinary(out.data,mime,secHeaders);return
+        }
+        res.writeHead(200,{
+          'Content-Type':mime,
+          'Content-Length':out.data.length,
+          ...secHeaders,
           'Cache-Control':'no-store'
         })
         res.end(out.data);return
       }
 
-      if(req.headers['x-agenthub']!=='local'){res.writeHead(403);res.end();return}
+      if(!hasValidToken(req)){res.writeHead(403);res.end();return}
 
       if(req.method==='GET'&&url.pathname==='/api/diagnostics'){
-        const diag=diagnosticsFn?await diagnosticsFn({root}):collectDiagnostics({root,availabilityFn:()=>availabilityFn(url.searchParams.get('id'))})
-        return json(diag)
+        const diag=diagnosticsFn?await diagnosticsFn({root}):collectDiagnostics({root,availabilityFn:()=>availabilityFn(url.searchParams.get('id')),setup})
+        return json({...diag,persistence:hub?.persistenceStatus?.()||{ok:true,degraded:false},configWarning:setup?.configWarning||''})
       }
       if(req.method==='GET'&&url.pathname==='/api/artifacts'){
         const id=url.searchParams.get('id')
@@ -681,25 +654,43 @@ export function createApp(options={}){
       if(req.method==='GET'&&['/api/catalog','/api/reference'].includes(url.pathname)){
         const p=hub.project(url.searchParams.get('id'))
         if(url.pathname==='/api/catalog'){
-          await ensureFrameworkMod()
           const dir=folder(root,p.id)
           return json({
-            ...catalog(p,{root}),
+            ...catalog(p,{root,skills:hub.skills,guides:url.searchParams.get('guides')==='1'}),
             workspaceInfo:dir?inspectWorkspace(dir):null,
-            frameworkInfo:dir?resolveFrameworkInfo(dir):null,
+            frameworkInfo:dir?detectWorkspaceFramework(dir):null,
             ego:inspectEgo()
           })
         }
-        return json(readRef(p,url.searchParams.get('kind'),url.searchParams.get('name'),{root}))
+        return json(readRef(p,url.searchParams.get('kind'),url.searchParams.get('name'),{root,skills:hub.skills}))
       }
       if(url.pathname==='/api/state'&&req.method==='GET'){
         await ensureArtifactsMod()
-        await ensureFrameworkMod()
+        // Never block initial page render waiting for slow/offline Claude CLI discovery (F25).
         const board=join(root,'team-run.json')
         const stamp=statSync(board,{throwIfNoEntry:false})?.mtimeMs
-        const rev=epoch+':'+hub.revision+':'+(stamp||0)+':'+artifactRev
+        const pStatus=hub.persistenceStatus?.()||{ok:true,degraded:false}
+        const rev=epoch+':'+hub.revision+':'+(stamp||0)+':'+artifactRev+':'+(setup?.discoveryPending?1:0)+':'+(pStatus.degraded?1:0)
         if(url.searchParams.get('rev')===rev)return json({same:true})
-        const projects=hub.list(),id=url.searchParams.get('id')||projects[0].id
+        const projects=hub.list()
+        if(!projects.length){
+          return json({
+            rev,
+            version:APP_VERSION,
+            projects:[],
+            project:null,
+            activity:{pending:[],running:[],recent:[]},
+            loadFailed:Boolean(hub.loadFailed||pStatus.loadFailed),
+            setup:setup?.snapshot(''),
+            persistence:pStatus,
+            discoveryPending:Boolean(setup?.discoveryPending),
+            available:availabilityFn(''),
+            connections,
+            grokReady,
+            ego:inspectEgo()
+          })
+        }
+        const id=url.searchParams.get('id')||projects[0].id
         let team
         if(stamp){
           try{
@@ -709,16 +700,19 @@ export function createApp(options={}){
         }
         const project=hub.get(id)
         if(project.workspace&&!project.frameworkInfo){
-          project.frameworkInfo=resolveFrameworkInfo(project.workspace,project.framework)
+          project.frameworkInfo=detectWorkspaceFramework(project.workspace)
         }
-        const diag=diagnosticsFn?await diagnosticsFn({root}):collectDiagnostics({root,availabilityFn:()=>availabilityFn(id)})
+        const diag=diagnosticsFn?await diagnosticsFn({root}):collectDiagnostics({root,availabilityFn:()=>availabilityFn(id),setup})
         return json({
           rev,
           version:APP_VERSION,
           projects,
           project,
+          activity:hub.activity?.(),
           setup:setup?.snapshot(id),
-          modelSettings:{choices:setup?.choices(id)||modelChoices,globalChoices:setup?.choices()||modelChoices,efforts:codexEfforts,global:hub.defaults?.get('global')||{},project:{...hub.defaults?.get(id),...setup?.selected(id)}},
+          persistence:pStatus,
+          discoveryPending:Boolean(setup?.discoveryPending),
+          modelSettings:{choices:setup?.choices(id)||modelChoices,globalChoices:setup?.choices()||modelChoices,efforts:codexEfforts,claudeEfforts:setup?.claudeEffortMap?.(id)||{},globalClaudeEfforts:setup?.claudeEffortMap?.()||{},global:hub.modelDefaults?.('global')||{},project:{...hub.modelDefaults?.(id),...setup?.selected(id)}},
           available:availabilityFn(id),
           connections,
           grokReady,
@@ -736,18 +730,26 @@ export function createApp(options={}){
       const body=await readJsonBody(req)
       const {action,id,task}=body
       if(action==='create')return json({id:hub.create(body.name,body.sample===true,body.code===true)})
+      if(action==='createConversation'||action==='renameConversation'||action==='setConversationArchived'){
+        const conversation=hub[action](id,body)
+        const saved=await hub.flushPersistence()
+        if(!saved.ok)throw Error('对话尚未确认保存，请等待本地数据库恢复后刷新核对。')
+        return json({conversation})
+      }
       if(action==='setup'&&setup){
         hub.project(id)
         if(body.op==='choose'&&body.confirm===true){
           if(!Object.hasOwn(modelChoices,body.agent))throw Error('未知成员。')
-          hub.setModels(id,'project',{...hub.defaults.get(id),[body.agent]:{model:body.model}})
+          const rawExisting=hub.defaults?.get(id)||hub.modelDefaults(id)
+          const prevEffort=body.agent==='claude'||body.agent==='codex'?rawExisting[body.agent]?.effort:undefined
+          hub.setModels(id,'project',{...rawExisting,[body.agent]:{model:body.model,...(prevEffort?{effort:prevEffort}:{})}})
           return json({ok:true})
         }
         if(body.op==='start'&&body.confirm===true){
           const {agents:selected,text,key}=body
           const avail=setup.available(id)
           if(!Array.isArray(selected)||![1,2].includes(selected.length)||new Set(selected).size!==selected.length||
-             selected.some(a=>!Object.hasOwn(modelChoices,a)||!avail[a]||(selected.length===2&&a==='claude'))||
+             selected.some(a=>!Object.hasOwn(modelChoices,a)||!avail[a]||(selected.length===2&&a==='claude'&&!setup.claudeOfficial(id)))||
              typeof text!=='string'||!text.trim()||text.length>1000||typeof key!=='string'||!key||key.length>100)throw Error('请选择可用的成员和试用任务。')
           const name='第一次协作 · '+randomUUID().slice(0,6)
           const trial=hub.create(name)
@@ -755,7 +757,7 @@ export function createApp(options={}){
           const choices=hub.effectiveModels(id)
           setup.routes.set(trial,Object.fromEntries(selected.filter(a=>routes[a]).map(a=>[a,{...routes[a]}])))
           hub.setModels(trial,'project',Object.fromEntries(selected.filter(a=>!routes[a]&&choices[a]).map(a=>[a,choices[a]])))
-          if(selected[0]!=='claude')hub.configure(trial,{lead:selected[0],strategy:'all',seats:selected.map(agent=>({agent,focus:''}))})
+          if(selected[0]!=='claude'||setup.claudeOfficial(id))hub.configure(trial,{lead:selected[0],strategy:'all',seats:selected.map(agent=>({agent,focus:''}))})
           hub.updateSettings(trial,{userMode:'vibe',autoPlugins:false})
           const task=hub.submit(trial,{key,mode:selected.length===2?'parallel':'chat',room:'group',text,lead:selected[0],peer:selected[1]},true)
           await setup.command(id,{op:'finish'})
@@ -763,13 +765,31 @@ export function createApp(options={}){
         }
         try{return json(await setup.command(id,body))}finally{if(body.op!=='status')hub.revision++}
       }
+      if(action==='conversationModelSettings'){
+        hub.setConversationModel(id,body)
+        if(!(await hub.flushPersistence()).ok)throw Error('本对话的模型设置尚未确认保存，请等本地数据库恢复后核对。')
+        return json({ok:true})
+      }
+      if(action==='previewReplyExecution')return json({preview:hub.previewReplyExecution(id,body)})
+      if(action==='executeReply')return json({task:hub.executeReply(id,body)})
+      if(action==='conversationIndex'){hub.project(id);return json({threads:hub.conversationIndex()})}
+      if(action==='setProjectAccess'){
+        const p=hub.get(id)
+        if(!p.workspace||p.workspace!==body.workspace||p.localAccess!==body.previous||!['workspace-write','read','isolated'].includes(body.localAccess))throw Error('项目或权限已变化，请重新核对。')
+        hub.updateSettings(id,{localAccess:body.localAccess})
+        if(!(await hub.flushPersistence()).ok)throw Error('权限保存尚未确认，请刷新核对。')
+        return json({ok:true})
+      }
+      if(action==='previewTurn')return json({preview:hub.previewTurn(id,body)})
       if(action==='send')return json({task:hub.submit(id,body)})
+      if(action==='resume')return json({task:hub.resume(id,task)})
       if(action==='testConnection')return json(await testConnection(body))
+      if(action==='pickFolder'&&setup)return json(await setup.command(id,{op:'pickFolder'}))
       if(action==='workspace')hub.link(id,body.dir)
-      else if(action==='projectSettings')hub.updateSettings(id,{userMode:body.userMode,autoPlugins:body.autoPlugins})
+      else if(action==='projectSettings')hub.updateSettings(id,{userMode:body.userMode,autoPlugins:body.autoPlugins,localAccess:body.localAccess})
       else if(action==='modelSettings')hub.setModels(id,body.scope,body.models)
       else if(action==='workspaceCheck')return json({result:await hub.workspaceCheck(id,{kind:body.kind,confirm:body.confirm===true})})
-      else if(action==='startPreview')return json({preview:await hub.startPreview(id,{target:body.target,task:body.task||null,confirm:body.confirm===true})})
+      else if(action==='startPreview')return json({preview:await hub.startPreview(id,{target:body.target,task:body.task||null,confirm:body.confirm===true,parentOrigin:origin})})
       else if(action==='stopPreview')return json({preview:hub.stopPreview(id)})
       else if(action==='visualStart')return json({preview:await hub.visualStart(id,{entry:body.entry,task:body.task||null,confirm:body.confirm===true})})
       else if(action==='visualStop')return json({preview:hub.visualStop(id)})
@@ -794,7 +814,10 @@ export function createApp(options={}){
       else if(action==='cancelArtifact')return json({ok:true,job:cancelArtifactExecution(body)})
       else if(action==='checkUpdate')return json(await runManualUpdateCheck(body))
       else if(action==='teamSettings')hub.configure(id,body.teamConfig)
-      else if(action==='steer')hub.steer(id,task,body.run,body.text)
+      else if(action==='steer'){
+        hub.steer(id,task,body.run,body.text)
+        if(!(await hub.flushPersistence()).ok)throw Error('补充尚未确认保存，请先核对任务记录。')
+      }
       else if(action==='answerQuestion')return json({ok:true,answer:hub.answerQuestion(id,task,body.questionId,body.answer)})
       else if(action==='stop')hub.stop(id,task)
       else if(action==='decide')hub.decide(id,task,body.decision)
@@ -827,8 +850,12 @@ export function createApp(options={}){
           origin='http://'+host
         }
         if(!hub){
-          hub=new Hub(root,o=>setup.invoke(o),{grokReady,availability:availabilityFn,setup})
+          hub=new Hub(root,o=>setup.invoke(o),{grokReady,availability:availabilityFn,setup,deferPump:Boolean(setup),trackProcesses:options.trackProcesses!==false,useWorker:options.useWorker!==false})
           ownHub=true
+          discovery=setup.discoverClaude().finally(()=>{
+            hub?.startQueue?.()
+            if(hub)hub.revision++
+          })
           if(!options.setup)readQuota(()=>hub.revision++)
         }
         resolveListen(origin)
@@ -846,15 +873,20 @@ export function createApp(options={}){
     try{server.closeAllConnections?.()}catch{}
     server.close()
     if(ownHub)hub?.close()
+    closeProcessRegistry(root)
   }
 
   return {
     server,
     listen,
     close,
+    root,
     get port(){return boundPort},
     get origin(){return origin},
-    get hub(){return hub}
+    get hub(){return hub},
+    get discovery(){return discovery},
+    get launchToken(){return launchToken},
+    get tokenProof(){return tokenProof}
   }
 }
 
@@ -864,18 +896,78 @@ function isEntrypoint(){
   catch{return resolve(process.argv[1])===fileURLToPath(import.meta.url)}
 }
 
-if(isEntrypoint()){
-  const instance=createApp()
-  instance.server.on('error',e=>{console.error(e.code);process.exit(1)})
-  instance.listen().then(url=>console.log(url)).catch(e=>{console.error(e.code||e.message);process.exit(1)})
-  function stop(){
-    instance.close()
-    process.exit(0)
-  }
-  if(process.env.AGENTHUB_DESKTOP==='win32'){
-    process.stdin.on('end',stop)
+async function readLaunchTokenFromStdin(){
+  if(process.env.AGENTHUB_LAUNCH_TOKEN_STDIN!=='1')return ''
+  return new Promise(resolveToken=>{
+    let done=false,buf=''
+    const cleanup=()=>{
+      clearTimeout(timer)
+      process.stdin.removeListener('data',onData)
+      process.stdin.removeListener('end',onEnd)
+      process.stdin.removeListener('close',onEnd)
+    }
+    const finish=val=>{if(!done){done=true;cleanup();resolveToken(val)}}
+    const onData=chunk=>{
+      buf+=chunk.toString('utf8')
+      const idx=buf.indexOf('\n')
+      if(idx>=0)finish(buf.slice(0,idx).trim())
+      else if(buf.length>4096)finish(buf.slice(0,256).trim())
+    }
+    const onEnd=()=>finish(buf.trim())
+    const timer=setTimeout(()=>finish(''),5000)
+    timer.unref?.()
+    process.stdin.on('data',onData)
+    process.stdin.once('end',onEnd)
+    process.stdin.once('close',onEnd)
     process.stdin.resume()
+  })
+}
+
+if(isEntrypoint()){
+  const desktopMode=process.env.AGENTHUB_DESKTOP==='darwin'||process.env.AGENTHUB_DESKTOP==='win32'||process.env.AGENTHUB_LAUNCH_TOKEN_STDIN==='1'
+  const dataRoot=process.env.AGENTHUB_DATA||(process.platform==='win32'
+    ?join(process.env.LOCALAPPDATA||join(homedir(),'AppData','Local'),'AgentHub','Data')
+    :join(homedir(),'Library','Application Support','AgentHub-M2'))
+  let instance=null
+  let stopping=false
+  function stop(code=0,reason=''){
+    if(stopping)return
+    stopping=true
+    if(reason)appendEngineLog(dataRoot,reason)
+    try{instance?.close()}catch{}
+    process.exit(code)
   }
-  process.on('SIGTERM',stop)
-  process.on('SIGINT',stop)
+  process.on('uncaughtException',err=>{
+    const msg=`uncaughtException: ${err?.stack||err?.message||err}`
+    console.error(msg)
+    stop(1,msg)
+  })
+  process.on('unhandledRejection',reason=>{
+    const msg=`unhandledRejection: ${reason?.stack||reason?.message||reason}`
+    console.error(msg)
+    stop(1,msg)
+  })
+  readLaunchTokenFromStdin().then(launchToken=>{
+    instance=createApp({launchToken})
+    instance.server.on('error',e=>{
+      appendEngineLog(dataRoot,`server error: ${e.code||e.message}`)
+      console.error(e.code||e.message)
+      stop(1)
+    })
+    instance.listen().then(url=>{
+      appendEngineLog(dataRoot,`started v${APP_VERSION} at ${url}`)
+      console.log(url)
+    }).catch(e=>{
+      appendEngineLog(dataRoot,`listen failed: ${e.code||e.message}`)
+      console.error(e.code||e.message)
+      stop(1)
+    })
+    if(desktopMode){
+      process.stdin.on('end',()=>stop(0,'parent shell stdin closed'))
+      process.stdin.on('close',()=>stop(0,'parent shell stdin closed'))
+      process.stdin.resume()
+    }
+  })
+  process.on('SIGTERM',()=>stop(0,'received SIGTERM'))
+  process.on('SIGINT',()=>stop(0,'received SIGINT'))
 }

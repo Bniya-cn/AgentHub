@@ -3,7 +3,11 @@
 // DeepSeek execution-only role guards, blocking question cards, and web browse sources.
 
 export const ALL_MEMBERS=Object.freeze(['codex','claude','cursor','antigravity'])
-export const COUNCIL_MEMBERS=Object.freeze(['cursor','codex','antigravity'])
+const standardCouncil=Object.freeze(['cursor','codex','antigravity'])
+export let COUNCIL_MEMBERS=standardCouncil
+export function setClaudeOfficial(enabled){
+  COUNCIL_MEMBERS=enabled?Object.freeze(['claude',...standardCouncil]):standardCouncil
+}
 
 const MEMBER_LABELS=Object.freeze({
   codex:'Codex',
@@ -12,14 +16,12 @@ const MEMBER_LABELS=Object.freeze({
   antigravity:'Antigravity'
 })
 
-const COUNCIL_SET=new Set(COUNCIL_MEMBERS)
 const MEMBER_SET=new Set(ALL_MEMBERS)
 const COUNCIL_LEAD_MODES=new Set(['team','relay','parallel','visual'])
-const PEER_MODES=new Set(['relay','parallel','write','engineering','autonomous','visual'])
 const DISCUSS_ONLY_RE=/仅讨论|不读取|不访问|不抓取|不抓网页|不看网页|跳过网页|不用网页|不打开网页/i
 
 export function isCouncilMember(agent){
-  return typeof agent==='string'&&COUNCIL_SET.has(agent)
+  return typeof agent==='string'&&COUNCIL_MEMBERS.includes(agent)
 }
 
 export function isExecutionMember(agent){
@@ -30,11 +32,7 @@ export function modeRequiresCouncilLead(mode){
   return typeof mode==='string'&&COUNCIL_LEAD_MODES.has(mode)
 }
 
-export function modeHasPeer(mode){
-  return typeof mode==='string'&&PEER_MODES.has(mode)
-}
-
-// Pick an eligible host/advisor/reviewer prioritizing explicit valid choice, then available Cursor > Codex > Antigravity (never claude/DeepSeek).
+// Pick an eligible host/advisor/reviewer prioritizing an explicit choice, then eligible members.
 export function pickHostAgent(preferred='',available=null,exclude=[],allowed=null){
   const blocked=new Set(exclude instanceof Set?exclude:(Array.isArray(exclude)?exclude:[]))
   const hasAllowed=Array.isArray(allowed)||allowed instanceof Set
@@ -52,14 +50,14 @@ export function pickHostAgent(preferred='',available=null,exclude=[],allowed=nul
   return pool[0]
 }
 
-// Pick an independent reviewer/peer distinct from lead and excluded agents (never claude/DeepSeek).
+// Pick an independent reviewer/peer distinct from lead and excluded agents.
 export function pickPeerAgent(leadAgent='',preferredPeer='',available=null,exclude=[]){
   const blocked=new Set(Array.isArray(exclude)?exclude:[])
   if(leadAgent)blocked.add(leadAgent)
   return pickHostAgent(preferredPeer,available,[...blocked])
 }
 
-// Normalize lead and peer for any collaboration mode while keeping claude available for execution-only roles.
+// Normalize lead and peer for any collaboration mode while respecting the current provider.
 export function resolveModeAgents({mode='relay',lead='',peer='',available=null}={}){
   if(mode==='image')return {lead:'codex',peer:null}
   let nextLead=isExecutionMember(lead)?lead:pickHostAgent('',available)
@@ -92,7 +90,7 @@ export function normalizeTeamConfig(raw,available=null){
   return {lead,strategy,seats,draft}
 }
 
-// Sanitize parallel development config: 2 distinct execution workers + 3rd distinct council reviewer (never claude).
+// Sanitize parallel development config: 2 distinct execution workers + 3rd distinct council reviewer.
 export function normalizeParallelConfig(raw,available=null){
   const enabled=raw?.enabled===true
   const rawWorkers=Array.isArray(raw?.workers)?raw.workers:[]
@@ -392,7 +390,10 @@ export function summarizeTaskMetrics(t){
   return {
     durationMs,
     running,
-    runCount:runs.length,
+    runCount:runs.length+runs.reduce((acc,r)=>{
+      if(!r?.translation)return acc
+      return acc+(Number.isFinite(r.translation.calls)?r.translation.calls:1)
+    },0),
     inputTokens,
     outputTokens,
     cacheTokens,
@@ -605,49 +606,594 @@ export function resolveProjectFramework(project,library){
 
 export function extractBranchRecord(task,fallbackMap=null,projectId=''){
   if(!task||typeof task!=='object')return null
-  const candidates=[
-    task.branchPublish,
-    task.autonomous?.branchPublish,
-    task.branch,
-    task.autonomous?.branch,
-    task.gitBranch,
-    task.autonomous?.gitBranch
-  ]
-  for(const raw of candidates){
-    if(!raw)continue
-    if(typeof raw==='string'&&raw.trim()){
-      return {
-        branch:raw.trim(),
-        commit:String(task.publishedCommit||task.autonomous?.publishedCommit||''),
-        at:task.branchPublishedAt||task.autonomous?.branchPublishedAt||null,
-        rolledBack:Boolean(task.branchRolledBack||task.autonomous?.branchRolledBack),
-        rolledBackAt:task.branchRolledBackAt||task.autonomous?.branchRolledBackAt||null
+  const saved=task.gitBranch
+  if(saved?.branch){
+    return {
+      branch:String(saved.branch),
+      commit:String(saved.commit||''),
+      at:saved.at||null,
+      rolledBack:saved.status==='rolled_back',
+      rolledBackAt:saved.rolledBackAt||null
+    }
+  }
+  return fallbackMap?.get(projectId+':'+task.id)||null
+}
+
+// Single-flight polling controller (F10 + F11): never aborts slow responses, schedules next poll
+// only after completion, tracks live/slow/offline/error, and freezes timers when not live.
+export function createSyncController({
+  pollFn,
+  intervalMs=1250,
+  slowThresholdMs=1500,
+  onStateChange=null,
+  now=()=>Date.now(),
+  setTimer=(fn,ms)=>setTimeout(fn,ms),
+  clearTimer=id=>clearTimeout(id)
+}={}){
+  if(typeof pollFn!=='function')throw Error('createSyncController requires pollFn')
+  let connState='live'
+  let lastConfirmedAt=now()
+  let lastError=''
+  let inFlight=false
+  let running=false
+  let pollTimer=null
+  let slowTimer=null
+  let queuedForce=false
+  let queuedArgs=null
+  let waiters=[]
+  let queuedWaiters=[]
+
+  const snapshot=()=>({connState,lastConfirmedAt,lastError,inFlight})
+  const emit=()=>{try{onStateChange?.(snapshot())}catch{}}
+  const setConn=(next,errMsg='')=>{
+    const changed=connState!==next||lastError!==errMsg
+    connState=next
+    lastError=errMsg
+    if(changed)emit()
+  }
+  const clearPollTimer=()=>{if(pollTimer!==null){clearTimer(pollTimer);pollTimer=null}}
+  const clearSlowTimer=()=>{if(slowTimer!==null){clearTimer(slowTimer);slowTimer=null}}
+  const scheduleNext=()=>{
+    clearPollTimer()
+    if(!running)return
+    pollTimer=setTimer(()=>{
+      pollTimer=null
+      void runOnce({force:false})
+    },intervalMs)
+  }
+
+  async function runOnce(opts={}){
+    if(inFlight){
+      // P2-17: Forced triggers (e.g. switching projects) MUST wait for their OWN queued poll to finish, not the stale in-flight poll!
+      if(opts.force||opts.id!==undefined){
+        queuedForce=true
+        queuedArgs=opts
+        return new Promise(resolve=>queuedWaiters.push(resolve))
+      }
+      return new Promise(resolve=>waiters.push(resolve))
+    }
+    clearPollTimer()
+    inFlight=true
+    clearSlowTimer()
+    slowTimer=setTimer(()=>{
+      slowTimer=null
+      if(inFlight&&connState==='live')setConn('slow','')
+    },slowThresholdMs)
+    let result=null
+    try{
+      result=await pollFn({...opts,wasOffline:connState==='offline'})
+      clearSlowTimer()
+      // P3-1: Skipped polls (e.g. while user is typing an answer) must NOT mark a dead server as 'live'.
+      if(!result?.skipped){
+        lastConfirmedAt=now()
+        setConn('live','')
+      }
+    }catch(err){
+      clearSlowTimer()
+      const status=Number(err?.httpStatus||err?.status||0)
+      const msg=String(err?.message||'连接失败')
+      if(status>=400){
+        setConn('error',msg)
+      }else{
+        setConn('offline',msg)
+      }
+    }finally{
+      inFlight=false
+      const resolvedWaiters=waiters
+      waiters=[]
+      for(const fn of resolvedWaiters){try{fn(snapshot())}catch{}}
+      if(queuedForce){
+        const nextArgs=queuedArgs||{force:true}
+        const nextWaiters=queuedWaiters
+        queuedForce=false
+        queuedArgs=null
+        queuedWaiters=[]
+        waiters.push(...nextWaiters)
+        void runOnce(nextArgs)
+      }else if(running){
+        scheduleNext()
       }
     }
-    if(typeof raw==='object'){
-      const branch=String(raw.branch||raw.name||'').trim()
-      if(branch){
-        return {
-          branch,
-          commit:String(raw.commit||raw.sha||raw.hash||''),
-          at:raw.at||raw.publishedAt||null,
-          rolledBack:Boolean(raw.rolledBack||raw.status==='rolled_back'||raw.status==='rolledBack'),
-          rolledBackAt:raw.rolledBackAt||null
+    return result
+  }
+
+  return {
+    start(){
+      if(running)return
+      running=true
+      scheduleNext()
+    },
+    stop(){
+      running=false
+      clearPollTimer()
+      clearSlowTimer()
+      queuedForce=false
+      queuedArgs=null
+      for(const fn of [...waiters,...queuedWaiters]){try{fn(snapshot())}catch{}}
+      waiters=[]
+      queuedWaiters=[]
+    },
+    trigger(opts={}){
+      return runOnce(opts)
+    },
+    getState:snapshot,
+    timerNow(currentNow=now()){
+      return connState==='live'?currentNow:lastConfirmedAt
+    }
+  }
+}
+
+// Compute minimal keyed DOM patch operations so unchanged cards keep selection, open details, and images (F30).
+export function planKeyedPatch(currentItems=[],nextItems=[]){
+  const curMap=new Map()
+  for(const item of currentItems){
+    if(item?.id)curMap.set(item.id,item.sig)
+  }
+  const nextIds=new Set()
+  const unchangedIds=[]
+  const updatedIds=[]
+  const insertedIds=[]
+  for(const item of nextItems){
+    if(!item?.id)continue
+    nextIds.add(item.id)
+    if(!curMap.has(item.id)){
+      insertedIds.push(item.id)
+    }else if(curMap.get(item.id)===item.sig){
+      unchangedIds.push(item.id)
+    }else{
+      updatedIds.push(item.id)
+    }
+  }
+  const removedIds=[]
+  for(const item of currentItems){
+    if(item?.id&&!nextIds.has(item.id))removedIds.push(item.id)
+  }
+  return {unchangedIds,updatedIds,insertedIds,removedIds}
+}
+
+// Room retains its legacy meaning. A named conversation never aliases its member's original thread.
+export function composerKey(projectId, room, conversationId = '') {
+  return projectId + ':' + room + (conversationId ? ':' + conversationId : '')
+}
+export function inConversation(task, room, conversationId = '') {
+  const owner = task?.replyOrigin || task
+  return owner?.room === room && (owner.conversationId ?? '') === conversationId
+}
+export function validConversation(project, room, conversationId = '') {
+  if (room === 'group') return conversationId === ''
+  return ALL_MEMBERS.includes(room) && (conversationId === '' ||
+    Boolean(project?.conversations?.some(c => c.id === conversationId && c.room === room)))
+}
+export function guideTitle(name) {
+  return String(name).replace(/^project:/,'项目 · ').replace(/^personal:/,'个人 · ')
+}
+export function guideConflict(name, refs) {
+  const base = n=>n.replace(/^(?:personal|project):/,'').replace(/^(?:codex|claude)-/,'').toLowerCase()
+  const qualified = n=>/^(?:personal|project):/.test(n)
+  return refs.some(r=>r.kind === 'skill' && (qualified(name) || qualified(r.name)) && base(r.name) === base(name))
+}
+export function effectivePluginChoice(saved, available, references) {
+  if (!saved || saved.mode === 'auto') return { mode: 'auto', skills: [] }
+  if (saved.mode === 'none') return { mode: 'none', skills: [] }
+  const installed = new Set(available)
+  const explicit = new Set(references.filter(r => r.kind === 'skill').map(r => r.name))
+  return { mode: 'manual', skills: saved.skills.filter(name => installed.has(name) && !explicit.has(name) && !guideConflict(name,references)) }
+}
+export function pluginSendFields(choice, includeAuto = false) {
+  if (!includeAuto && choice.mode === 'auto') return {}
+  return { pluginSelection: { mode: choice.mode, skills: [...choice.skills] } }
+}
+
+// Keep attachment bodies and capability grants out of browser storage. A delayed acknowledgment
+// cannot consume a newer draft, even when the user typed the same text again.
+export function createComposerStore(storage) {
+  const rows = new Map()
+  const keyFor = key => 'agenthub.composer.v1.' + key
+  function row(key) {
+    if (!rows.has(key)) {
+      let text = '', saved = null
+      try {
+        saved = storage?.getItem(keyFor(key)) ?? null
+        // Legacy drafts are plain strings. Only this envelope carries a writer revision.
+        text = saved?.startsWith('agenthub-draft-v2:') ? JSON.parse(saved.slice(18)).text : saved
+      } catch { text = saved }
+      rows.set(key,{text:typeof text === 'string' ? text.slice(0,8000) : '',version:0,saved})
+    }
+    return rows.get(key)
+  }
+  function write(key, text, force = false) {
+    const r = row(key)
+    if (!force && r.text === text) return
+    r.text = text
+    r.version++
+    try {
+      const next = text ? 'agenthub-draft-v2:' + JSON.stringify({revision:crypto.randomUUID(),text}) : null
+      if (next) storage?.setItem(keyFor(key),next)
+      else storage?.removeItem(keyFor(key))
+      r.saved = next
+    } catch {}
+  }
+  function isCurrent(key) {
+    if (!storage) return true
+    try { return (storage.getItem(keyFor(key)) ?? null) === row(key).saved } catch { return true }
+  }
+  return {
+    read: key => row(key).text,
+    isCurrent,
+    write,
+    capture: key => ({key, version:row(key).version}),
+    settle(snapshot) {
+      if (row(snapshot.key).version !== snapshot.version || !isCurrent(snapshot.key)) return false
+      write(snapshot.key, '', true)
+      return true
+    }
+  }
+}
+
+// Persist read-only guide names and the opt-out, never executable grants, payloads or credentials.
+export function createPluginDrafts(storage) {
+  const choices = new Map(), written = new Map()
+  const slot = key => 'agenthub.plugin-choice.v1.' + key
+  const normalize = raw => ({
+    mode: raw?.mode === 'none' ? 'none' : 'manual',
+    skills: raw?.mode === 'manual' && Array.isArray(raw.skills)
+      ? raw.skills.filter(n => typeof n === 'string' && n.length <= 160).slice(0,6) : []
+  })
+  return {
+    get(key) {
+      if (!choices.has(key)) {
+        try {
+          const saved = storage?.getItem(slot(key))
+          written.set(key,saved ?? null)
+          if (saved) choices.set(key, normalize(JSON.parse(saved)))
+          else choices.set(key,undefined)
+        } catch { choices.set(key, {mode:'manual',skills:[]}) }
+      }
+      return choices.get(key)
+    },
+    set(key, value) {
+      const next = normalize(value)
+      choices.set(key, next)
+      try {
+        const raw = JSON.stringify({...next,revision:crypto.randomUUID()})
+        storage?.setItem(slot(key),raw)
+        written.set(key,raw)
+      } catch {}
+    },
+    isCurrent(key) {
+      if (!storage) return true
+      try { return (storage.getItem(slot(key)) ?? null) === (written.get(key) ?? null) } catch { return true }
+    },
+    delete(key) {
+      choices.set(key,undefined)
+      try { storage?.removeItem(slot(key)); written.set(key,null) } catch {}
+    }
+  }
+}
+
+const vctProperties = Object.freeze({
+  fontSize:'字号', paddingTop:'上内边距', marginTop:'上外边距', borderRadius:'圆角',
+  color:'文字颜色', backgroundColor:'背景颜色', translate:'位移'
+})
+const vctLength = /^-?(?:0|(?:\d{1,5}(?:\.\d{1,5})?|\.\d{1,5})(?:px|%|rem|em))$/
+function isVctValue(name, value) {
+  if (typeof value !== 'string' || !value || value.length > 96 || value !== value.trim() || /[\r\n\t]/.test(value)) return false
+  if (name === 'color' || name === 'backgroundColor') {
+    return /^(?:#[\da-f]{3,8}|rgba?\([\d.,% /]+\)|transparent)$/i.test(value)
+  }
+  if (name === 'translate' && value === 'none') return true
+  const parts = value.split(/ +/)
+  const limit = name === 'borderRadius' ? 4 : name === 'translate' ? 2 : 1
+  return parts.length <= limit && parts.every(part => vctLength.test(part))
+}
+export function readVctChange(raw, target) {
+  if (!['react','vue'].includes(target) || !raw || typeof raw !== 'object' ||
+      Object.keys(raw).sort().join('|') !== 'after|before|column|file|line|scope|styleKey|tag') throw Error('微调内容不完整，请重新点选。')
+  const {file,line,column,tag,scope,styleKey,before,after} = raw
+  if (typeof file !== 'string' || file.length > 240 || !/^src\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*\.(tsx|jsx|vue|html)$/.test(file) ||
+      !Number.isSafeInteger(line) || line < 1 || line > 1e6 || !Number.isSafeInteger(column) || column < 1 || column > 1e6 ||
+      typeof tag !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_.-]{0,70}$/.test(tag)) throw Error('无法确认目标文件和位置，请重新点选。')
+  if (!['single-element','call-site'].includes(scope)) throw Error('这里只接收单个元素或当前调用处的微调。')
+  if (typeof styleKey !== 'string' || !Object.hasOwn(vctProperties,styleKey) || before === after ||
+      !isVctValue(styleKey,before) || !isVctValue(styleKey,after)) throw Error('请选择一项能够明确比较的样式调整。')
+  return {file:'fixtures/' + target + '-playground/' + file,line,column,tag,scope,styleKey,before,after}
+}
+export function formatVctChange(change) {
+  const {file,line,column,tag,scope,styleKey,before,after} = change
+  return [tag, vctProperties[styleKey] + ' ' + before + ' → ' + after,
+    scope === 'call-site' ? '仅当前调用处' : '仅当前元素', file + ':' + line + ':' + column].join(' · ')
+}
+export function createVctBridge(timeoutMs = 4500) {
+  let pending = null
+  function cancel(reason = '预览或对话已切换，本次交接已失效。') {
+    if (!pending) return
+    const old = pending
+    pending = null
+    clearTimeout(old.timer)
+    old.reject(Error(reason))
+  }
+  function request(read) {
+    cancel()
+    return new Promise((resolve,reject) => {
+      const current = read()
+      if (!current?.frame || !current.key || !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(current.origin) ||
+          !Number.isSafeInteger(current.epoch) || !['react','vue'].includes(current.target)) {
+        return reject(Error('请在原对话展开本机 VCT 预览。'))
+      }
+      const requestId = crypto.randomUUID()
+      const timer = setTimeout(()=>cancel('没有收到微调，请先打开「点选微调」，选中元素并输入一个新值。'),timeoutMs)
+      pending = {ticket:{...current},read,resolve,reject,requestId,timer}
+      try { current.frame.postMessage({type:'agenthub:vct-request',version:1,requestId}, current.origin) }
+      catch { cancel('无法连接预览，请重新打开。') }
+    })
+  }
+  function receive(event) {
+    if (!pending) return false
+    const {ticket,requestId,read,timer,resolve,reject} = pending
+    const msg = event.data
+    if (event.source !== ticket.frame || event.origin !== ticket.origin || msg?.type !== 'agenthub:vct-response' ||
+        msg.version !== 1 || msg.requestId !== requestId) return false
+    const active = read()
+    if (!active || ['frame','origin','key','generation','target','epoch'].some(k=>active[k] !== ticket[k])) {
+      cancel()
+      return false
+    }
+    clearTimeout(timer)
+    pending = null
+    try {
+      if (msg.error || Object.keys(msg).sort().join('|') !== 'change|requestId|type|version') {
+        throw Error('请确认选中了单个目标，只有一项样式改动，且差异预览仍有效。')
+      }
+      resolve(readVctChange(msg.change,ticket.target))
+    } catch (e) { reject(e) }
+    return true
+  }
+  return {request,receive,cancel}
+}
+
+export function privateModelChoice(settings, overrides, room, conversationId) {
+  const override = overrides?.[conversationId || room]
+  if (override?.model) return {model:override.model,...(override.effort ? {effort:override.effort} : {})}
+  const project = settings?.project?.[room], global = settings?.global?.[room]
+  if (project?.effort && !project.model) return {...global, ...project}
+  return project || global || null
+}
+export function confirmedModel(run) {
+  return run?.modelReported === true && typeof run.model === 'string' && run.model.trim() ? run.model : '未回报'
+}
+export function reviewedTurn(msg, generation, fingerprint) {
+  if (typeof fingerprint !== 'string' || !fingerprint) throw Error('本轮预览未能核实，请重试。')
+  return {signature:JSON.stringify(msg),generation,fingerprint}
+}
+export function verifyReviewedTurn(proof, msg, generation) {
+  if (!proof || proof.generation !== generation || proof.signature !== JSON.stringify(msg)) {
+    throw Error('对话或消息内容已变化，请重新预览。')
+  }
+  return proof.fingerprint
+}
+export function turnSourceLabels(plugins) {
+  if (!plugins) return '未记录'
+  const skills = plugins.skills || []
+  const refs = skills.filter(x=>x.source === 'manual').length
+  const selected = skills.length - refs
+  const mode = plugins.mode === 'manual' ? '手动 ' + selected + ' 项'
+    : plugins.mode === 'none' ? '本次不用插件'
+    : plugins.enabled === false ? '项目已关闭自动匹配' : '自动匹配 ' + selected + ' 项'
+  return mode + (refs ? ' · 另有 ' + refs + ' 项明确引用' : '')
+}
+
+
+// A retry recreates a draft, not an old write permission or a live preview attachment.
+export function replayDraft(task) {
+  const suffix = /\n\n\[网页微调 · 尚未写入\]\n[^\n]+ · fixtures\/(?:react|vue)-playground\/src\/[^\n]+:\d+:\d+\n保持其余实例和共享定义不变。若无法只调整此处，请停止并说明。$/
+  const text = task.text.replace(suffix,'')
+  const plugins = task.plugins?.mode === 'manual'
+    ? {mode:'manual',skills:(task.plugins.skills || []).filter(x=>x.source === 'selected').map(x=>x.name)}
+    : task.plugins?.mode === 'none' ? {mode:'none',skills:[]} : null
+  return {text,refs:structuredClone(task.refs || []),plugins,needsTarget:text !== task.text}
+}
+
+// The execution actor is not the conversation owner. Keep children beside their source.
+export function conversationFeed(all, room, conversationId = '') {
+  const visible = all.filter(t=>inConversation(t,room,conversationId))
+  const children = new Map()
+  for (const child of visible) {
+    if (!child.replyOrigin) continue
+    const parent = child.replyOrigin.taskId
+    if (!children.has(parent)) children.set(parent, [])
+    children.get(parent).push(child)
+  }
+  return visible.filter(t=>!t.replyOrigin).flatMap(t=>[t,...(children.get(t.id)||[])])
+}
+export function replyFields(projectId, task, runId, executor, excerpt, instruction) {
+  const run = task?.runs?.find(r=>r.id === runId)
+  if (!task || task.imported || task.replyOrigin || task.status !== 'done' || !['chat','team','relay','parallel'].includes(task.mode) ||
+      run?.status !== 'done' || !run.answer?.trim()) throw Error('请选择已完成的讨论回复。')
+  if (!['codex','cursor','antigravity'].includes(executor)) throw Error('请选择可执行的本机成员。')
+  const quote = excerpt.trim()
+  if (!quote || !run.answer.includes(quote) || quote.length > 6000) throw Error('请保留原回复中连续的一段文字，最多 6000 字。修改意见请写在下方。')
+  if (instruction.trim().length > 1200) throw Error('补充要求最多 1200 字。')
+  return {id:projectId, room:task.room,...(task.conversationId ? {conversationId:task.conversationId} : {}),
+    task:task.id, run:runId, executor, excerpt:quote, instruction:instruction.trim()}
+}
+export function executionStatus(task) {
+  if (task.sandboxEdit?.undone) return '已撤回写回'
+  if (task.sandboxEdit?.written) return '已写回工作区'
+  return ({queued:'已排队',running:'正在副本中执行',question:'等你回答',approval:'副本已改 · 待你审阅',failed:'执行未完成',
+    stopped:'已停止',rejected:'已拒绝 · 没有写回',interrupted:'执行中断',done:'已完成 · 没有文件改动'})[task.status] || '待核对'
+}
+
+export function executionDisplay(task, role) {
+  return task?.replyOrigin ? {role:'关联执行',kind:'关联执行',status:executionStatus(task)} : {role,kind:'',status:''}
+}
+
+// Count the records shown below, independently of planned steps and translation calls.
+export function executionHistoryLabel(task) {
+  const records = task.runs || []
+  if (!records.length) return '暂无记录'
+  const done = records.filter(run=>run.status === 'done').length
+  return done === records.length ? done + ' 条' : '共 ' + records.length + ' 条 · 完成 ' + done + ' 条'
+}
+
+// Keep offsets in UTF-16 so that the view can apply them to a DOM Range without
+// writing markup into a reply, an editor, a code sample or a copied excerpt.
+export function conversationMatches(all, room, conversationId, query, plain = s=>s) {
+  const hits = []
+  const needle = String(query || '').trim().slice(0,160)
+  if (!needle) return {hits,limited:false}
+  const exact = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'giu')
+  function scan(t, kind, raw, more = {}, rich = true) {
+    if (typeof raw !== 'string' || !raw) return false
+    const text = rich ? plain(raw) : raw
+    exact.lastIndex = 0
+    let match
+    while ((match = exact.exec(text)) !== null) {
+      if (hits.length === 500) return true
+      hits.push({taskId:t.id,kind,...more,start:match.index,end:match.index + match[0].length})
+    }
+    return false
+  }
+  for (const t of conversationFeed(all,room,conversationId)) {
+    if (scan(t,t.replyOrigin?'excerpt':'message',t.text,{},!t.replyOrigin)) return {hits,limited:true}
+    for (const [index,a] of normalizeTaskAnswers(t.answers).entries()) {
+      if (scan(t,'pastQuestion',a.prompt,{index},false) || scan(t,'pastAnswer',a.answer,{index},false)) return {hits,limited:true}
+    }
+    for (const r of t.runs||[]) {
+      if (scan(t,'reply',r.answer,{runId:r.id})) return {hits,limited:true}
+    }
+    const q = t.status === 'question' && normalizeTaskQuestion(t.question)
+    if (q && scan(t,'question',q.prompt,{questionId:q.id})) return {hits,limited:true}
+  }
+  return {hits,limited:false}
+}
+
+function workOutcome(t) {
+  const record = t.sandboxEdit || t.autonomous || (t.engineering && t)
+  return record?.undone ? 'undone' : record?.written ? 'written' : undefined
+}
+
+// A status update can only point at an existing conversation. Never dispatch
+// anything from this data. A stale question is a pointer to its history.
+export function activityDestination(project, item) {
+  if (!item || !project || item.projectId !== project.id || !validConversation(project,item.room,item.conversationId)) return null
+  const task = project.tasks.find(t=>t.id === item.taskId)
+  if (!task || !inConversation(task,item.room,item.conversationId)) return null
+  if (task.replyOrigin) {
+    const src = project.tasks.find(t=>t.id === task.replyOrigin.taskId)
+    if (!src || src.replyOrigin || !inConversation(src,item.room,item.conversationId) ||
+        !src.runs?.some(r=>r.id === task.replyOrigin.runId)) return null
+  }
+  const q = task.status === 'question' ? normalizeTaskQuestion(task.question) : null
+  const stale = task.status !== item.status || (q?.id || '') !== (item.questionId || '') ||
+    Boolean(task.status === 'question' && !q) || workOutcome(task) !== item.outcome
+  return {task,stale,question:!stale && Boolean(q)}
+}
+export function activityGroups(state) {
+  const {project,activity} = state || {}
+  if (activity && ['pending','running','recent'].every(key=>Array.isArray(activity[key]))) return activity
+  const groups = {pending:[],running:[],recent:[]}
+  for (const t of project?.tasks || []) {
+    const owner = t.replyOrigin || t
+    const q = t.status === 'question' && normalizeTaskQuestion(t.question)
+    const outcome = workOutcome(t)
+    const item = {projectId:project.id,room:owner.room,taskId:t.id,status:t.status,at:q?.at || t.end || t.at || 0,
+      ...(owner.conversationId ? {conversationId:owner.conversationId} : {}),...(q ? {questionId:q.id} : {}),...(outcome?{outcome}:{})}
+    if (!activityDestination(project,item) || (t.status === 'question' && !q)) continue
+    if (['question','approval','waiting'].includes(t.status)) groups.pending.push(item)
+    else if (['running','queued'].includes(t.status)) groups.running.push(item)
+    else groups.recent.push(item)
+  }
+  for (const list of Object.values(groups)) list.sort((a,b)=>b.at - a.at)
+  groups.recent = groups.recent.slice(0,30)
+  return groups
+}
+export function readingPlace(project, saved) {
+  if (!project || !saved || !validConversation(project,saved.room,saved.conversationId)) return null
+  const result = {room:saved.room,conversationId:saved.conversationId || ''}
+  if (!saved.taskId && !saved.anchorId) return result
+  const ids = new Set(conversationFeed(project.tasks,result.room,result.conversationId).map(t=>t.id))
+  if (ids.has(saved.taskId)) result.taskId = saved.taskId
+  if (ids.has(saved.anchorId)) {
+    result.anchorId = saved.anchorId
+    result.offset = Number.isFinite(saved.offset) ? Math.trunc(saved.offset) : 0
+  }
+  return result
+}
+
+// The names belong to the immutable offline seed. Never match real projects.
+export function offlineExamples(data) {
+  if (data?.setup?.trial !== true || data.setup.simulation !== true) return null
+  const unique = name=>{
+    const list = data.projects.filter(p=>p.name === name)
+    return list.length === 1 ? list[0].id : null
+  }
+  return {demo:unique('回执与撤回 · 模拟工程'),vct:unique('VCT · 网页示例'),basic:unique('设计验证 · 本机模拟')}
+}
+export function exampleDraft(data, id, room, current) {
+  return id && offlineExamples(data)?.demo === id && room === 'claude' && current === '' ? '把样例圆角改到 30px' : null
+}
+export function rankedReferences(list, query) {
+  if (!query) return list
+  const part = query.toLowerCase()
+  function rank(item) {
+    const leaf = item.name.toLowerCase().split(/[/:]/).at(-1)
+    return leaf === part ? 0 : leaf.startsWith(part) ? 1 : leaf.includes(part) ? 2 : 3
+  }
+  return list.map(item=>({item,score:rank(item)})).sort((a,b)=>a.score-b.score).map(r=>r.item)
+}
+
+// Follow the same bounded projection as the activity dialog. The startup
+// snapshot is history, and only identifiers live in this window's tracker.
+export function createResultTracker() {
+  let known = null, fresh = new Map(), last = 0
+  const key = item=>JSON.stringify([item.projectId,item.room,item.conversationId||'',item.taskId])
+  const belongs = (owner,p,r,c)=>owner.projectId===p && owner.room===r && (c===undefined||owner.conversationId===c)
+  return {
+    observe(recent) {
+      const next = new Map(), seen = new Set()
+      let watermark = last
+      for (const item of recent) {
+        const id = key(item)
+        seen.add(id)
+        if (Number.isFinite(item.at)) watermark = Math.max(watermark,item.at)
+        if (!known || !['done','failed','interrupted'].includes(item.status) || item.outcome==='undone') continue
+        if (fresh.has(id) || (!known.has(id) && item.at>0 && item.at>=last)) {
+          next.set(id,{projectId:item.projectId,room:item.room,conversationId:item.conversationId||''})
         }
       }
-    }
+      known = seen
+      last = watermark
+      fresh = next
+    },
+    read(p,r,c) {
+      for (const [id,owner] of fresh) if (belongs(owner,p,r,c)) fresh.delete(id)
+    },
+    count(p,r,c) { return [...fresh.values()].filter(owner=>belongs(owner,p,r,c)).length },
+    has(item) { return fresh.has(key(item)) },
+    get size(){return fresh.size}
   }
-  if(typeof task.publishedBranch==='string'&&task.publishedBranch.trim()){
-    return {
-      branch:task.publishedBranch.trim(),
-      commit:String(task.publishedCommit||''),
-      at:task.branchPublishedAt||null,
-      rolledBack:Boolean(task.branchRolledBack),
-      rolledBackAt:task.branchRolledBackAt||null
-    }
-  }
-  if(fallbackMap&&projectId&&task.id){
-    return fallbackMap.get(projectId+':'+task.id)||null
-  }
-  return null
+}
+export function keepMaterials(choice, refs, checked) {
+  const keep = new Set(checked)
+  return {choice:{mode:choice.mode,skills:choice.skills.filter((_,i)=>keep.has('p'+i))},refs:refs.filter((_,i)=>keep.has('r'+i))}
 }

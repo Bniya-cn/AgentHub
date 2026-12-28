@@ -15,7 +15,10 @@
     target: '',
     hasTaskChanges: false,
     loadedProjectId: '',
-    loadedUrl: ''
+    loadedUrl: '',
+    startedAt: 0,
+    conversation: null,
+    owner: null
   }
 
   function validLoopbackUrl(raw) {
@@ -106,10 +109,28 @@
 
     const hint = document.createElement('span')
     hint.className = 'vctEmbedHint'
-    hint.textContent = '回环沙箱隔离 · 可直接操作原生 VCT 点选调优'
+    hint.textContent = '先点选微调，再核对本次改动'
 
     const actions = document.createElement('div')
     actions.className = 'vctEmbedActions'
+
+    const transfer = document.createElement('button')
+    transfer.type = 'button'
+    transfer.className = 'vctEmbedBtn vctTransfer'
+    transfer.setAttribute('data-vct-transfer','1')
+    transfer.textContent = '交给当前对话'
+    transfer.addEventListener('click', async () => {
+      if (transfer.disabled || !readSession()) return
+      transfer.disabled = true
+      transfer.textContent = '正在核对…'
+      try {
+        if (await state.conversation.transfer() && state.expanded) {
+          state.expanded = false
+          syncDock()
+        }
+      }
+      finally { transfer.disabled = false; transfer.textContent = '交给当前对话' }
+    })
 
     const expandBtn = document.createElement('button')
     expandBtn.type = 'button'
@@ -137,6 +158,7 @@
       syncDock()
     })
 
+    actions.appendChild(transfer)
     actions.appendChild(expandBtn)
     actions.appendChild(closeBtn)
 
@@ -173,7 +195,30 @@
     return dock
   }
 
+  function isOwner() {
+    return state.owner && state.conversation?.key === state.owner.key
+  }
+
+  function readSession() {
+    const dock = getDock()
+    const frame = document.getElementById(FRAME_ID)
+    if (!state.open || dock?.hidden !== false || !frame?.contentWindow || !isOwner() ||
+        frame.src !== state.url || state.loadedProjectId !== state.projectId || !state.startedAt) return null
+    return {frame:frame.contentWindow, origin:new URL(state.url).origin, target:state.target,
+      epoch:state.startedAt, key:state.conversation.key, generation:state.conversation.generation}
+  }
+
+  function setConversation(next) {
+    if (state.conversation?.generation !== next.generation || state.conversation?.key !== next.key) {
+      state.conversation?.cancel()
+    }
+    state.conversation = next
+    if (isOwner()) state.owner = next
+  }
+
   function clearIframe() {
+    state.conversation?.cancel()
+    state.owner = null
     const dock = getDock()
     if (dock) {
       const frame = dock.querySelector('#' + FRAME_ID)
@@ -220,7 +265,12 @@
       btn.setAttribute('data-vct-embed-toggle', '1')
       btn.addEventListener('click', () => {
         if (!state.url) return
+        if (state.owner && !isOwner()) {
+          state.owner.navigate()
+          return
+        }
         state.open = !state.open
+        if (state.open) state.owner = state.conversation
         syncBannerButton()
         syncDock()
       })
@@ -232,6 +282,13 @@
       }
     }
 
+    if (state.owner && !isOwner()) {
+      btn.classList.remove('active')
+      btn.setAttribute('aria-expanded','false')
+      btn.title = '回到 ' + state.owner.label + ' 继续预览'
+      btn.textContent = '返回预览所在对话'
+      return
+    }
     btn.classList.toggle('active', state.open)
     btn.setAttribute('aria-expanded', state.open ? 'true' : 'false')
     btn.setAttribute('aria-controls', DOCK_ID)
@@ -244,7 +301,8 @@
       clearIframe()
       return
     }
-    if (!state.open) {
+    if (!state.open || (state.owner && !isOwner())) {
+      state.conversation?.cancel()
       const existingDock = getDock()
       if (existingDock) existingDock.hidden = true
       return
@@ -261,6 +319,11 @@
       if (titleText.textContent !== nextTitle) titleText.textContent = nextTitle
     }
 
+    const hint = dock.querySelector('.vctEmbedHint')
+    if (hint) {
+      hint.textContent = '交给 ' + (state.conversation?.label || '当前对话')
+      hint.title = hint.textContent
+    }
     const badge = dock.querySelector('.vctEmbedBadge')
     if (badge) {
       badge.hidden = !state.hasTaskChanges
@@ -301,6 +364,7 @@
       frame.title = '原生 VCT ' + fw + ' 内嵌预览'
       frame.setAttribute('sandbox', IFRAME_SANDBOX)
       frame.setAttribute('referrerpolicy', 'no-referrer')
+      frame.addEventListener('load', () => state.conversation?.cancel())
       frame.src = state.url
       body.appendChild(frame)
       state.loadedProjectId = state.projectId
@@ -328,9 +392,12 @@
     }
 
     // If preview restarted on a different port while open, drop the stale iframe before mounting the new one.
-    if (state.loadedUrl && state.loadedUrl !== validUrl) {
+    if (state.loadedUrl && (state.loadedUrl !== validUrl || state.startedAt !== preview.startedAt)) {
       clearIframe()
+      state.open = false
+      state.expanded = false
     }
+    state.startedAt = preview.startedAt
 
     state.url = validUrl
     state.target = typeof preview.target === 'string' ? preview.target : ''
@@ -341,6 +408,8 @@
   }
 
   if (typeof window !== 'undefined') {
+    window.bindVctConversation = setConversation
+    window.readVctSession = readSession
     window.renderVctEmbed = renderVctEmbed
   }
 })()

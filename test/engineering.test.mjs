@@ -10,16 +10,17 @@ import {cliArgs} from '../agents.mjs'
 const tick=()=>new Promise(resolve=>setImmediate(resolve))
 const before='export const free = n => n < 2;\n',after=before.replace('<','<=')
 function fixture(t,runner){
+ const options={availability:()=>({codex:true,cursor:true,antigravity:true,claude:false})}
  const root=mkdtempSync(join(tmpdir(),'hub-review-')),dir=join(root,'repo'),file=join(dir,'fee.mjs')
  mkdirSync(join(dir,'.git'),{recursive:true})
  writeFileSync(file,before)
- let hub=new Hub(root,runner)
+ let hub=new Hub(root,runner,options)
  const id=hub.list()[0].id
  t.after(()=>{hub.close();rmSync(root,{recursive:true,force:true})})
  hub.link(id,dir)
  const ref=readRef(hub.project(id),'file','fee.mjs',{root})
  const send=(key='job',refs=[ref])=>hub.submit(id,{key,refs,room:'group',mode:'engineering',lead:'antigravity',peer:'cursor',text:'2 也免费'})
- return {get hub(){return hub},id,dir,file,send,ref,reopen(){hub.close();hub=new Hub(root,runner)},task:()=>hub.get(id).tasks.at(-1),read:()=>readFileSync(file,'utf8')}
+ return {get hub(){return hub},id,dir,file,send,ref,reopen(){hub.close();hub=new Hub(root,runner,options)},task:()=>hub.get(id).tasks.at(-1),read:()=>readFileSync(file,'utf8')}
 }
 const ok=async o=>o.agent==='cursor'?{answer:'边界符合',content:'approve'}:{answer:'包含边界',content:after}
 test('真实文件：看到修改后再复核，重启待审批，写回和撤回不污染工作台文档',async t=>{
@@ -105,8 +106,11 @@ test('工程绑定校验、高危文件、链接防护与切换工程后禁止�
  symlinkSync(join(otherRepo,'.git'),join(symGitRepo,'.git'),process.platform==='win32'?'junction':'dir')
  assert.throws(()=>x.hub.link(x.id,'relative/path'),/绝对路径/)
  assert.throws(()=>x.hub.link(x.id,join(base,'missing-dir')),/找不到该目录/)
- assert.throws(()=>x.hub.link(x.id,plainDir),/\.git/)
- assert.throws(()=>x.hub.link(x.id,symGitRepo),/\.git/)
+ // W2: Ordinary non-Git folders are now bindable as workspaces (with workspaceIsGit=false), while $HOME/forbidden dirs are rejected.
+ x.hub.link(x.id,plainDir)
+ assert.equal(x.hub.get(x.id).workspaceIsGit,false)
+ x.hub.link(x.id,x.dir)
+ assert.equal(x.hub.get(x.id).workspaceIsGit,true)
  for(const name of ['AGENTS.md','CLAUDE.md','GEMINI.md','PROJECT-HANDOFF.md']){
   writeFileSync(join(x.dir,name),'# rule\n')
   const r=readRef(x.hub.project(x.id),'file',name,{root:base})

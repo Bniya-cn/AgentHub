@@ -8,10 +8,11 @@ import {Hub} from '../hub.mjs'
 const config={lead:'cursor',strategy:'auto',seats:[{agent:'cursor',focus:'产品策划'},{agent:'codex',focus:'视觉设计'},{agent:'claude',focus:'文案'}]}
 const tick=()=>new Promise(r=>setImmediate(r))
 function setup(t,runner){
+ const options={availability:()=>({codex:true,cursor:true,antigravity:true,claude:false})}
  const dir=mkdtempSync(join(tmpdir(),'teams-'))
- let hub=new Hub(dir,runner)
+ let hub=new Hub(dir,runner,options)
  t.after(()=>{hub.close();rmSync(dir,{recursive:true,force:true})})
- return {get hub(){return hub},reopen(){hub.close();hub=new Hub(dir,runner)},id:hub.list()[0].id}
+ return {get hub(){return hub},reopen(){hub.close();hub=new Hub(dir,runner,options)},id:hub.list()[0].id}
 }
 test('项目分工重启保留，主持人只派给启用的成员，临时覆盖不改变默认值',async t=>{
  const calls=[]

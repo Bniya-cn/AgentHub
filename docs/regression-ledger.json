@@ -1,0 +1,127 @@
+{
+  "about": "Problems caused by an earlier fix. The process is in AGENTS.md section 4. Checks are in scripts/regression-check.mjs.",
+  "incidents": [
+    {
+      "id": "RG-01",
+      "finding": "N0-1",
+      "severity": "P0",
+      "status": "closed",
+      "introducedBy": "Applying the macOS confinement (P0-1, P0-2)",
+      "symptom": "Codex, Cursor and Antigravity could not start in any bound project.",
+      "lesson": "Mock programs outside the home folder cannot prove that the real ones start."
+    },
+    {
+      "id": "RG-02",
+      "finding": "R0-1",
+      "severity": "P0",
+      "status": "closed",
+      "introducedBy": "Wrapping isolated runs as well (N2-4)",
+      "symptom": "Cursor fails in every project without a folder, because the wrapper hides the folder it starts in.",
+      "lesson": "When a rule is extended to a new mode, run that mode from its real starting folder."
+    },
+    {
+      "id": "RG-03",
+      "finding": "R1-1",
+      "severity": "P1",
+      "status": "closed",
+      "introducedBy": "Not resuming sessions that read a web page (P1-1)",
+      "symptom": "After one web task, a private chat forgets every earlier message.",
+      "lesson": "Limit a safety rule to the item that carries the risk, not to everything after it."
+    },
+    {
+      "id": "RG-04",
+      "finding": "N1-1",
+      "severity": "P1",
+      "status": "closed",
+      "introducedBy": "Retrying failed saves (P1-4)",
+      "symptom": "An older save replaced the final one while the app reported healthy.",
+      "lesson": "Every retry needs an order, so the newest state always wins."
+    },
+    {
+      "id": "RG-05",
+      "finding": "N2-2",
+      "severity": "P2",
+      "status": "closed",
+      "introducedBy": "Waiting for the save before starting an agent (P1-5)",
+      "symptom": "A task stayed queued forever after a short write failure.",
+      "lesson": "Anything that pauses work must also define what resumes it."
+    },
+    {
+      "id": "RG-06",
+      "finding": "N2-1",
+      "severity": "P2",
+      "status": "closed",
+      "introducedBy": "Blocking write-back when files were skipped (P2-3)",
+      "symptom": "One file in dist/ made a good edit impossible to approve.",
+      "lesson": "Test a blocking rule against normal daily work before shipping it."
+    },
+    {
+      "id": "RG-07",
+      "finding": "N1-3",
+      "severity": "P1",
+      "status": "closed",
+      "introducedBy": "Opening the whole CLI state folder so sessions could be saved (P0-1)",
+      "symptom": "A confined Cursor could plant hooks and extensions that later run unconfined.",
+      "lesson": "Open the exact paths a program needs, not the folder around them."
+    },
+    {
+      "id": "RG-08",
+      "finding": "P2-6",
+      "severity": "P2",
+      "status": "closed",
+      "introducedBy": "Letting other members finish when one asks a question (F26)",
+      "symptom": "A quick answer started the other member twice in the same copy.",
+      "lesson": "Work that is allowed to continue must still have an owner that waits for it."
+    },
+    {
+      "id": "RG-09",
+      "finding": "R2-1",
+      "severity": "P2",
+      "status": "closed",
+      "introducedBy": "Listing ignored build folders one by one (N2-1)",
+      "symptom": "target/, .pytest_cache/ and .venv/ still block the whole edit.",
+      "lesson": "When fixing a list, check the neighbouring cases, not only the reported ones."
+    },
+    {
+      "id": "RG-10",
+      "finding": "R2-2",
+      "severity": "P2",
+      "status": "closed",
+      "introducedBy": "Making ~/.codex readable so Codex could start (N0-1)",
+      "symptom": "Codex can list past sessions from other projects.",
+      "lesson": "Same as RG-07: the smallest path that works, not the parent folder."
+    },
+    {
+      "id": "RG-11",
+      "finding": "N1-2, N2-3",
+      "severity": "P1",
+      "status": "closed",
+      "introducedBy": "Reformatting public/app.js during a fix",
+      "symptom": "Artifact downloads and the translator switch stopped working, hidden in a 5,300-line diff.",
+      "lesson": "Never mix formatting with a fix."
+    },
+    {
+      "id": "RG-12",
+      "finding": "new",
+      "severity": "P2",
+      "status": "closed",
+      "introducedBy": "Checking that the real CLIs start before allowing writes (R3-2)",
+      "symptom": "If one CLI fails or times out on --version, every member becomes read-only until AgentHub restarts.",
+      "lesson": "A failure in one member must only limit that member."
+    }
+  ],
+  "reviews": [
+    {
+      "date": "2026-12-23",
+      "script": "495129cc69aa4fa7",
+      "proven": 12,
+      "notes": []
+    },
+    {
+      "date": "2026-12-23",
+      "script": "cec1bea6cef39fd2",
+      "proven": 12,
+      "notes": []
+    }
+  ]
+}

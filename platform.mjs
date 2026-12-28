@@ -1,7 +1,8 @@
 import {statSync,accessSync,constants} from 'node:fs'
 import {homedir} from 'node:os'
 import {join,win32} from 'node:path'
-import {execFileSync} from 'node:child_process'
+import {stopProcess as stopProcessTree} from './process.mjs'
+import {resolveWindowsCmdTarget} from './access.mjs'
 
 export const windows=process.platform==='win32'
 const system32=win32.join(process.env.SystemRoot||'C:\\Windows','System32')
@@ -45,24 +46,17 @@ export function executable(agent){
   return [...new Set(extra)].filter(dir=>dir&&dir.startsWith('/')).map(dir=>join(dir,name)).find(isFile)
 }
 
-export function windowsCommand(file,args){
+export function windowsCommand(file,args,opts={}){
   if(!/\.(cmd|bat)$/i.test(file))return {file,args}
+  // Prefer invoking the real underlying .exe / node.exe + script directly so folders like R&D avoid cmd.exe shell escaping (F27).
+  const direct=resolveWindowsCmdTarget(file,opts.readFileSync,opts.existsSync)
+  if(direct)return {file:direct.file,args:[...direct.prefixArgs,...args]}
   // Only fixed CLI options and session identifiers go through cmd. Prompts use stdin.
   if(!/^[a-z]:\\/i.test(file)||/["%\r\n]/.test(file)||args.some(arg=>/[&|<>^%!\r\n]/.test(arg)))throw Error('不支持的 Windows 命令参数')
   const quoted=args.map(arg=>'"'+arg.replaceAll('"','\\"')+'"')
   return {file:win32.join(system32,'cmd.exe'),args:['/d','/v:off','/s','/c','""'+file+'" '+quoted.join(' ')+'"'],windowsVerbatimArguments:true}
 }
 
-export function stopProcess(child){
-  if(!child.pid||child.exitCode!==null||child.signalCode)return
-  if(windows){
-    try{
-      execFileSync(win32.join(system32,'taskkill.exe'),['/pid',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore',timeout:4000})
-    }catch{child.kill()}
-    return
-  }
-  try{process.kill(-child.pid,'SIGTERM')}catch{}
-  setTimeout(()=>{
-    if(child.exitCode===null&&!child.signalCode)try{process.kill(-child.pid,'SIGKILL')}catch{}
-  },2400).unref()
+export function stopProcess(child,opts){
+  return stopProcessTree(child,opts)
 }

@@ -53,8 +53,8 @@ export function openWelcome({project,initial,available,action,esc,avatar,labels,
       (managed?'<small>从官方 npm 包下载并校验，只安装到工作台的工具目录。不会修改系统环境或覆盖原安装。</small>':'')+
       '<details><summary>手动选择安装位置</summary><input id="cliPath" aria-label="命令路径" placeholder="选择 '+item.command+' 文件，或粘贴完整路径">'+nav(btn('pick','选择文件')+btn('path','验证并使用')+(item.custom?btn('auto','恢复自动检测'):''))+'</details></div>'
     if(item.path){
-     content+='<div class="setupBox"><b>连接账号</b><small>'+(agent==='claude'?'本机 Claude Code 需配置 DeepSeek。也可以通过 API 密钥接入生产执行席。':'已登录可直接测试。测试只发送一句固定短消息，可能消耗少量额度。')+'</small>'+
-      nav((agent==='claude'?btn('api','用密钥接入'):btn('login','登录账号'))+btn('verify','测试连接')+btn('models','读取模型',true))+'</div>'
+     content+='<div class="setupBox"><b>连接账号</b><small>'+(agent==='claude'?esc(item.official?'已连接 Anthropic 官方账号。可读取模型并担任工作群主持人。':item.provider==='deepseek'?'当前使用 DeepSeek，仅用于生产执行。':item.discoveryError||'沿用本机 Claude Code 官方登录。'):'已登录可直接测试。测试只发送一句固定短消息，可能消耗少量额度。')+'</small>'+
+      nav((agent==='claude'&&item.provider==='deepseek'?btn('api','用密钥接入'):btn('login','登录账号'))+btn('verify','测试连接')+btn('models','读取模型',true))+'</div>'
     }
     content+='<div id="loginLink"></div>'+nav(back()+btn('api','改用 API'))
    }
@@ -133,8 +133,8 @@ export function openWelcome({project,initial,available,action,esc,avatar,labels,
     }else{
      await request('choose',{agent,model})
      selected=[agent]
-    const peer=Object.keys(setup.agents).find(a=>a!==agent&&a!=='claude'&&setup.agents[a].configured)
-     if(peer&&agent!=='claude')selected.push(peer)
+    const peer=Object.keys(setup.agents).find(a=>a!==agent&&(a!=='claude'||setup.agents[a].official)&&setup.agents[a].configured)
+     if(peer&&(agent!=='claude'||setup.agents.claude.official))selected.push(peer)
     }
     await refresh(true);setup=await request('status')
     step=3;draw();return
@@ -159,11 +159,12 @@ export function openWelcome({project,initial,available,action,esc,avatar,labels,
    }
    if(op==='models'){
     note('正在读取可用型号…')
-    const list=await request('models',{agent});models=list.models;preset=!!list.preset
+    const list=await request('models',{agent});models=list.models;preset=!!list.preset;setup=await request('status');await refresh(true)
     step=2;draw();return
    }
    if(op==='install')showJob({status:'installing',message:'准备下载并校验…'})
-   if(op!=='rescan')await request(op==='auto'?'path':op,{agent,path:op==='auto'?null:get('#cliPath')?.value.trim()})
+   if(op==='rescan')await request('rescan')
+   else await request(op==='auto'?'path':op,{agent,path:op==='auto'?null:get('#cliPath')?.value.trim()})
    setup=await request('status')
    await refresh(true)
    draw()

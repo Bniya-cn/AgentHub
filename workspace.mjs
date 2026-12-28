@@ -4,7 +4,8 @@ import {createHash,randomUUID} from 'node:crypto'
 import {spawn} from 'node:child_process'
 import {createServer,createConnection} from 'node:net'
 import {mkdirSync,readdirSync,readFileSync,writeFileSync,lstatSync,statSync,realpathSync,symlinkSync,rmSync,copyFileSync,accessSync,constants as fsConstants} from 'node:fs'
-import {executable,windows,windowsCommand,stopProcess} from './platform.mjs'
+import {executable,windows,windowsCommand} from './platform.mjs'
+import {stopProcess,scheduleForceSettle} from './process.mjs'
 import {folder,isGitMarker,safePath,relativeFile} from './refs.mjs'
 
 const hash=s=>createHash('sha256').update(s).digest('hex')
@@ -167,7 +168,9 @@ function copyWorkspaceSources(srcRoot,dstRoot){
     let entries
     try{entries=readdirSync(srcDir,{withFileTypes:true})}catch{return}
     for(const entry of entries){
-      if(copiedFiles>=8000||copiedBytes>=64*1024*1024)return
+      if(copiedFiles>=8000||copiedBytes>=64*1024*1024){
+        throw Error('工作区源码体积超出预览/测试副本限制（上限 8,000 文件或 64 MB），已停止复制以防静默截断。')
+      }
       if(entry.isSymbolicLink())continue
       if(entry.isDirectory()){
         if(skipCopyDirs.has(entry.name))continue
@@ -179,8 +182,13 @@ function copyWorkspaceSources(srcRoot,dstRoot){
         if(/^\.env/i.test(entry.name))continue
         let stat
         try{stat=lstatSync(join(srcDir,entry.name))}catch{continue}
-        if(stat.isSymbolicLink()||!stat.isFile()||stat.size>4*1024*1024)continue
-        if(copiedBytes+stat.size>64*1024*1024)continue
+        if(stat.isSymbolicLink()||!stat.isFile())continue
+        if(stat.size>4*1024*1024){
+          throw Error('单个源码文件超出预览/测试副本单文件限制（>4 MB），已停止复制以防静默遗漏：'+entry.name)
+        }
+        if(copiedBytes+stat.size>64*1024*1024){
+          throw Error('工作区源码体积超出预览/测试副本限制（>64 MB），已停止复制以防静默截断：'+entry.name)
+        }
         writeFileSync(join(dstDir,entry.name),readFileSync(join(srcDir,entry.name)))
         copiedFiles++;copiedBytes+=stat.size
       }
@@ -359,21 +367,13 @@ function runFixedCommand({file,args,cwd,env,signal,timeoutMs=120000}){
       return resolveRun({code:-1,durationMs:Date.now()-start,cancelled:false,timedOut:false,output:'启动命令失败：'+(err.code?err.code+' ':'')+(err.message||String(err))})
     }
     let head='',tail='',totalOut=0,stderr='',timedOut=false,cancelled=false,done=false
+    let cancelForceSettle=()=>{}
     const MAX_HEAD=10240,MAX_TAIL=10240,MAX_ERR=10240
-    const onAbort=()=>{cancelled=true;stopProcess(child)}
-    const timer=setTimeout(()=>{timedOut=true;stopProcess(child)},Math.min(240000,Math.max(500,timeoutMs)))
-    signal?.addEventListener('abort',onAbort,{once:true})
-    child.stdout.on('data',b=>{
-      const s=b.toString('utf8')
-      totalOut+=Buffer.byteLength(s,'utf8')
-      if(head.length<MAX_HEAD)head=(head+s).slice(0,MAX_HEAD)
-      tail=(tail+s).slice(-MAX_TAIL)
-    })
-    child.stderr.on('data',b=>{stderr=(stderr+b.toString('utf8')).slice(-MAX_ERR)})
     const finish=code=>{
       if(done)return
       done=true
       clearTimeout(timer)
+      cancelForceSettle()
       signal?.removeEventListener('abort',onAbort)
       // When a command fails and stdout was truncated, prioritize stderr and tail where failure diagnostics appear.
       const combined=totalOut>MAX_HEAD
@@ -382,6 +382,16 @@ function runFixedCommand({file,args,cwd,env,signal,timeoutMs=120000}){
       const output=(code!==0&&stderr?'[stderr]\n'+stderr+(combined?'\n[stdout]\n'+combined:''):combined+(stderr?'\n[stderr]\n'+stderr:'')).trim()
       resolveRun({code:code??-1,durationMs:Date.now()-start,cancelled,timedOut,output})
     }
+    const onAbort=()=>{cancelled=true;stopProcess(child);cancelForceSettle=scheduleForceSettle(child,()=>finish(-1),{graceMs:4000})}
+    const timer=setTimeout(()=>{timedOut=true;stopProcess(child);cancelForceSettle=scheduleForceSettle(child,()=>finish(-1),{graceMs:4000})},Math.min(240000,Math.max(500,timeoutMs)))
+    signal?.addEventListener('abort',onAbort,{once:true})
+    child.stdout.on('data',b=>{
+      const s=b.toString('utf8')
+      totalOut+=Buffer.byteLength(s,'utf8')
+      if(head.length<MAX_HEAD)head=(head+s).slice(0,MAX_HEAD)
+      tail=(tail+s).slice(-MAX_TAIL)
+    })
+    child.stderr.on('data',b=>{stderr=(stderr+b.toString('utf8')).slice(-MAX_ERR)})
     child.on('error',err=>{stderr=(stderr+(stderr?'\n':'')+'执行异常：'+(err.code?err.code+' ':'')+err.message).slice(-MAX_ERR);finish(-1)})
     child.on('close',code=>finish(code??-1))
   })
@@ -515,7 +525,7 @@ export class PreviewManager{
   workDirOf(projectId){
     return this.entries.get(projectId)?.workDir||''
   }
-  async start({projectId,repoDir,target,changes=null,taskId=null}){
+  async start({projectId,repoDir,target,changes=null,taskId=null,parentOrigin}){
     if(!['react','vue'].includes(target))throw Error('仅支持启动 React 或 Vue 本地预览。')
     const info=inspectWorkspace(repoDir)
     const needsBuild=Boolean(this.buildRunner||(!this.spawnSpec&&info.scripts.build))
@@ -591,6 +601,10 @@ export class PreviewManager{
     entry.port=port;entry.url=url
     const filter=info.previewFilters[target]||''
     const env=trustedToolEnv(sb.tmpDir,sb.homeDir,info.pnpmPath,'development')
+    // This is the verified HTTP listener, never an arbitrary Origin or JSON field.
+    if(typeof parentOrigin==='string'&&/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(parentOrigin)&&Number(parentOrigin.split(':').at(-1))<=65535){
+      env.AGENTHUB_VCT_PARENT_ORIGIN=parentOrigin
+    }
     let file,args,extraEnv
     if(this.spawnSpec){
       const custom=this.spawnSpec({port,workDir:sb.workDir,target,filter})

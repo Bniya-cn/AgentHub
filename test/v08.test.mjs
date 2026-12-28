@@ -285,6 +285,7 @@ const port=Number(process.env.PREVIEW_PORT)
 if(process.env.pnpm_config_verify_deps_before_run!=='false'||process.env.pnpm_config_offline!=='true'){
   console.error('missing pnpm12 no-install offline env');process.exit(2)
 }
+if(process.env.AGENTHUB_VCT_PARENT_ORIGIN!=='http://127.0.0.1:51238')throw Error('Missing trusted parent origin')
 const builtVal=readFileSync(join(process.cwd(),'packages','core','dist','built.txt'),'utf8')
 const s=createServer((req,res)=>{res.end(builtVal)})
 s.listen(port,'127.0.0.1',()=>{console.log('Local:   http://127.0.0.1:'+port+'/')})
@@ -304,7 +305,7 @@ process.on('SIGTERM',()=>{s.close();process.exit(0)})
   })
   t.after(()=>pm.stopAll())
   const info=await pm.start({
-    projectId:'p1',repoDir:repo,target:'react',
+    projectId:'p1',repoDir:repo,target:'react',parentOrigin:'http://127.0.0.1:51238',
     changes:[{path:'packages/core/src/index.mjs',after:"export const label = () => 'candidate-core'\n"}]
   })
   assert.deepEqual(events,['build','spawn'])

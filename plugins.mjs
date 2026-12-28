@@ -2,7 +2,7 @@ import {join,resolve,sep} from 'node:path'
 import {homedir} from 'node:os'
 import {readFileSync,lstatSync,statSync,realpathSync} from 'node:fs'
 import {createHash} from 'node:crypto'
-import {folder} from './refs.mjs'
+import {folder,resolveSkillForAgent,skillSlug,SKILL_SLUG_ALIASES,defaultClaudeSkillsHome} from './refs.mjs'
 import {discoverTests} from './autonomous.mjs'
 import {inspectWorkspace} from './workspace.mjs'
 import {inspectEgo} from './ego.mjs'
@@ -139,6 +139,13 @@ const CATEGORY_GUARD_NOTES={
   modeling:'仅作 Blender 建模、拓扑与材质灯光方案参考，不得自动操控外部软件、付费渲染或外发。'
 }
 
+const CATEGORY_GUARD_NOTES_EN={
+  ppt:'Reference only for slide structure, layout, and copy. Never trigger paid generation or outbound delivery automatically.',
+  product:'Reference only for product planning, specs, and copy. Never trigger outbound delivery automatically.',
+  video:'Reference only for promo video scripts, storyboards, and workflow. Never trigger paid video/image generation or outbound delivery automatically.',
+  modeling:'Reference only for Blender modeling, topology, and lookdev. Never control external software, paid renders, or outbound delivery automatically.'
+}
+
 const SKILL_CATEGORY_MAP=new Map()
 for(const cat of SKILL_CATEGORIES){
   for(const skillName of cat.skills){
@@ -212,9 +219,8 @@ const INTENT_BUCKETS=[
   }
 ]
 
-function readWhitelistedSkill(rootReal,name){
-  if(!ALLOWED_SKILLS.includes(name))return null
-  const skillDir=resolve(rootReal,name)
+function readWhitelistedSkillFrom(rootReal,canonicalName,dirName=canonicalName){
+  const skillDir=resolve(rootReal,dirName)
   if(!skillDir.startsWith(rootReal+sep))return null
   let dirSt
   try{dirSt=lstatSync(skillDir)}catch{return null}
@@ -229,11 +235,12 @@ function readWhitelistedSkill(rootReal,name){
   if(!raw.trim()||raw.includes('\0'))return null
   const descMatch=raw.match(/^description:\s*(.+)$/m)
   const desc=(descMatch?descMatch[1].trim().replace(/^["']|["']$/g,''):'').slice(0,90)
-  const cat=SKILL_CATEGORY_MAP.get(name)||{id:'frontend',label:'前端与界面'}
+  const cat=SKILL_CATEGORY_MAP.get(canonicalName)||{id:'frontend',label:'前端与界面'}
   const guardNote=CATEGORY_GUARD_NOTES[cat.id]||''
   return {
-    name,
-    label:SKILL_LABELS[name]||name,
+    name:canonicalName,
+    resolvedName:dirName,
+    label:SKILL_LABELS[canonicalName]||canonicalName,
     description:desc,
     category:cat.id,
     categoryLabel:cat.label,
@@ -243,28 +250,93 @@ function readWhitelistedSkill(rootReal,name){
   }
 }
 
+function readWhitelistedSkill(rootReal,name,claudeRootReal=null){
+  if(!ALLOWED_SKILLS.includes(name))return null
+  const primary=readWhitelistedSkillFrom(rootReal,name,name)
+  if(primary)return primary
+  if(claudeRootReal){
+    const slug=skillSlug(name)
+    const slugs=SKILL_SLUG_ALIASES[slug]||[slug]
+    for(const s of slugs){
+      const hit=readWhitelistedSkillFrom(claudeRootReal,name,'claude-'+s)
+      if(hit)return hit
+    }
+  }
+  return null
+}
+
+function resolveDefaultClaudeRoot(skillsDir){
+  if(skillsDir!==defaultSkillsHome)return null
+  if(!statSync(defaultClaudeSkillsHome,{throwIfNoEntry:false})?.isDirectory())return null
+  try{return realpathSync(defaultClaudeSkillsHome)}catch{return null}
+}
+
 function scanWhitelistedSkills(skillsDir){
   if(!skillsDir||!statSync(skillsDir,{throwIfNoEntry:false})?.isDirectory())return []
   let rootReal
   try{rootReal=realpathSync(skillsDir)}catch{return []}
+  const claudeRootReal=resolveDefaultClaudeRoot(skillsDir)
   const out=[]
   for(const name of ALLOWED_SKILLS){
-    const item=readWhitelistedSkill(rootReal,name)
+    const item=readWhitelistedSkill(rootReal,name,claudeRootReal)
     if(item)out.push(item)
   }
   return out
 }
 
-function truncateSkill(raw,guardNote=''){
-  const suffix=guardNote?'\n[只读指南约束：'+guardNote+']':''
+function truncateSkill(raw,guardNote='',english=false,maxBytes=MAX_SKILL_BYTES){
+  const suffix=guardNote?(english?'\n[Read-only guideline constraint: '+guardNote+']':'\n[只读指南约束：'+guardNote+']'):''
   const suffixBytes=Buffer.byteLength(suffix,'utf8')
-  const limit=Math.max(256,MAX_SKILL_BYTES-suffixBytes)
+  const limit=Math.max(256,Math.min(maxBytes,MAX_SKILL_BYTES)-suffixBytes)
   if(Buffer.byteLength(raw,'utf8')<=limit)return {body:raw+suffix,truncated:false}
-  const notice='\n…（自动插件已按长度上限截断）'
+  const notice=english?'\n...(auto plugin truncated to size limit)':'\n…（自动插件已按长度上限截断）'
   const maxBody=Math.max(128,limit-Buffer.byteLength(notice,'utf8'))
   let s=raw.slice(0,maxBody)
   while(Buffer.byteLength(s,'utf8')>maxBody)s=s.slice(0,-120)
   return {body:s+notice+suffix,truncated:true}
+}
+
+export function resolveAgentSkillRef(ref,{agent,official=false,skills=defaultSkillsHome,agentSkills=null,maxBytes=MAX_SKILL_BYTES}={}){
+  if(!ref||ref.kind!=='skill')return ref
+  const resolved=resolveSkillForAgent(ref,{agent,official,skills,agentSkills})
+  const isPluginRef=Boolean(ref.auto||ref.source==='selected')
+  if(!isPluginRef||(!resolved.reloaded&&Buffer.byteLength(resolved.body)<=maxBytes))return resolved
+  const english=agent==='claude'&&official
+  const catId=ref.category||SKILL_CATEGORY_MAP.get(ref.name)?.id||''
+  const guardNote=(english?CATEGORY_GUARD_NOTES_EN[catId]:CATEGORY_GUARD_NOTES[catId])||''
+  // Re-apply plugin size limit and language-matched read-only guard note on freshly loaded skill bodies.
+  const {body,truncated}=truncateSkill(resolved.body,guardNote,english,maxBytes)
+  return {...resolved,body,truncated}
+}
+
+// Use the same per-agent resolution for the user-visible plan and the actual prompt.
+// A submitted preview may carry its already resolved guide bodies across the queue.
+export function prepareTurnGuides(refs,injected,options,frozen=null){
+  const mapped=[],skills=[],guides=[]
+  let autoBytes=0,selectedBytes=0
+  const resolveItem=item=>{
+    if(item.kind!=='skill')return item
+    const resolved=frozen?frozen[guides.length]:resolveAgentSkillRef(item,
+      item.auto?{...options,maxBytes:MAX_AUTO_TOTAL_BYTES-autoBytes}:options)
+    if(!resolved||resolved.kind!=='skill')throw Error('已核对的指南不可用，请重新预览。')
+    // The host-specific guide can be much larger than the catalog counterpart.
+    if(item.auto)autoBytes+=Buffer.byteLength(resolved.body)
+    if(item.source==='selected')selectedBytes+=Buffer.byteLength(resolved.body)
+    if(selectedBytes>MAX_MANUAL_TOTAL_BYTES)throw Error('当前成员的手选指南合计超过 24 KiB，请减少选择。')
+    const resolvedName=resolved.reloaded?resolved.name:resolved.resolvedName||resolved.name
+    if(resolvedName!==item.name)mapped.push(item.name+' -> '+resolvedName)
+    skills.push({name:item.name,resolvedName,source:item.auto?'auto':item.source==='selected'?'selected':'manual',
+      truncated:resolved.truncated===true,chars:resolved.body.length})
+    guides.push(resolved)
+    return resolved
+  }
+  const resolvedRefs=refs.map(resolveItem)
+  if(resolvedRefs.some(r=>r.reloaded)&&resolvedRefs.reduce((size,r)=>size+(r.autoPath?0:Buffer.byteLength(r.body)),0)>98304){
+    throw Error('当前成员的引用合计超过 96 KiB，请减少引用。')
+  }
+  const resolvedAuto=injected.map(resolveItem)
+  if(frozen&&frozen.length!==guides.length)throw Error('已核对的指南数量发生变化，请重新预览。')
+  return {resolvedRefs,resolvedAuto,mapped,skills,guides}
 }
 
 export function resolveWorkbenchTools(project,{root,grokReady=false}={}){
@@ -377,11 +449,17 @@ export function listPluginStatus(project,{root,skills=defaultSkillsHome,grokRead
   }
 }
 
-export function resolveAutoPlugins({project,text='',mode='chat',userMode='developer',manualRefs=[],pluginSelection=null,root,skills=defaultSkillsHome,grokReady=false}){
-  const tools=resolveWorkbenchTools(project,{root,grokReady})
+export function resolveAutoPlugins({project,text='',mode='chat',userMode='developer',manualRefs=[],pluginSelection=null,root,skills=defaultSkillsHome,grokReady=false,includeTools=true}){
+  const tools=includeTools?resolveWorkbenchTools(project,{root,grokReady}):[]
   const manualList=Array.isArray(manualRefs)?manualRefs:[]
   const manualSkills=manualList.filter(r=>r?.kind==='skill')
   const manualNames=new Set(manualSkills.map(r=>r.name))
+  for(const item of manualSkills){
+    if(!/^(project|personal):/.test(item.name))continue
+    const slug=skillSlug(item.name.split(':')[1]).toLowerCase()
+    manualNames.add('codex-'+slug)
+    manualNames.add('claude-'+slug)
+  }
   const summarySkills=manualSkills.map(r=>({name:r.name,reason:'手动引用（优先）',source:'manual',chars:(r.body||'').length,truncated:false}))
   const enabled=project.autoPlugins!==false
   const selMode=pluginSelection?.mode||'auto'
@@ -400,6 +478,7 @@ export function resolveAutoPlugins({project,text='',mode='chat',userMode='develo
     }
     let rootReal
     try{rootReal=realpathSync(skills)}catch{throw Error('无法读取本机插件目录。')}
+    const claudeRootReal=resolveDefaultClaudeRoot(skills)
     const injectedRefs=[]
     const seen=new Set()
     let usedBytes=0
@@ -412,7 +491,7 @@ export function resolveAutoPlugins({project,text='',mode='chat',userMode='develo
       if(!ALLOWED_SKILLS.includes(name))throw Error('所选插件不在安全白名单中：'+name)
       // Deduplicate against skills already manually attached via / Skill references.
       if(manualNames.has(name))continue
-      const item=readWhitelistedSkill(rootReal,name)
+      const item=readWhitelistedSkill(rootReal,name,claudeRootReal)
       if(!item)throw Error('本机未安装或无法读取所选插件：'+name)
       const {body,truncated}=truncateSkill(item.raw,item.guardNote)
       const bytes=Buffer.byteLength(body,'utf8')
@@ -421,6 +500,9 @@ export function resolveAutoPlugins({project,text='',mode='chat',userMode='develo
       injectedRefs.push({
         kind:'skill',
         name,
+        category:item.category,
+        resolvedName:item.resolvedName,
+        truncated,
         body,
         hash:createHash('sha256').update(body).digest('hex'),
         auto:false,
@@ -453,6 +535,7 @@ export function resolveAutoPlugins({project,text='',mode='chat',userMode='develo
   }
   let rootReal
   try{rootReal=realpathSync(skills)}catch{return {injectedRefs:[],summary:{enabled,mode:'auto',skills:summarySkills,tools}}}
+  const claudeRootReal=resolveDefaultClaudeRoot(skills)
 
   const slotsLeft=Math.max(0,Math.min(MAX_AUTO_SKILLS,6-manualList.length))
   const injectedRefs=[]
@@ -466,7 +549,7 @@ export function resolveAutoPlugins({project,text='',mode='chat',userMode='develo
     if(bucket.skills.some(name=>manualNames.has(name)))continue
     for(const name of bucket.skills){
       if(pickedNames.has(name))continue
-      const item=readWhitelistedSkill(rootReal,name)
+      const item=readWhitelistedSkill(rootReal,name,claudeRootReal)
       if(!item)continue
       const {body,truncated}=truncateSkill(item.raw,item.guardNote)
       const bytes=Buffer.byteLength(body,'utf8')
@@ -476,6 +559,9 @@ export function resolveAutoPlugins({project,text='',mode='chat',userMode='develo
       injectedRefs.push({
         kind:'skill',
         name,
+        category:item.category,
+        resolvedName:item.resolvedName,
+        truncated,
         body,
         hash:createHash('sha256').update(body).digest('hex'),
         auto:true

@@ -913,3 +913,112 @@ test('runVisualCheck 取消清理：提前取消与运行中取消均停止预�
   assert.equal(finishInfo.signal,null)
   await assert.rejects(()=>fetch(midUrl))
 })
+
+test('Current Ego creates and finishes only the verified space for this visual check',async t=>{
+  const {root,repoDir}=makeStaticFixture(t)
+  const steps=[]
+  const url='http://127.0.0.1:49876/index.html'
+  const page={
+    async goto(href){assert.equal(href,url)},
+    async waitForSelector(sel){assert.equal(sel,'body')},
+    async evaluate(fn){return vm.runInNewContext('('+fn.toString()+')()',{
+      document:{body:{innerText:'real fixture content'},title:'demo',querySelector:()=>null},setTimeout:cb=>cb()
+    })},
+    async screenshot({path}){writeFileSync(path,SAMPLE_PNG)}
+  }
+  const preview={async start(){return {url}},stop(){steps.push('stopped')}}
+  let created=''
+  const result=await runVisualCheck({root,repoDir,projectId:'p',taskId:'vis-qa',preview,resolveBin:()=>'/mock/ego',
+    egoRunner:async ({script,cleanup})=>{
+      const lines=[]
+      const ctx={console:{log:value=>lines.push(String(value))}}
+      if(cleanup){
+        ctx.useTaskSpace=async name=>{
+          assert.equal(name,created)
+          return {name,spaceId:13,ownership:'agent',async finish(opts){
+            assert.equal(JSON.stringify(opts),'{"keep":[]}')
+            steps.push('finished')
+          }}
+        }
+      }else{
+        ctx.createTaskSpace=async name=>{
+          created=name
+          steps.push('created')
+          return {name,spaceId:13,ownership:'agent',page:()=>page}
+        }
+      }
+      await vm.runInNewContext('(async()=>{\n'+script+'\n})()',ctx)
+      return {code:0,stdout:lines.join('\n')}
+    }
+  })
+  assert.equal(result.ok,true,result.summary)
+  assert.ok(created.startsWith('agenthub-visual-'))
+  assert.deepEqual(steps,['created','finished','stopped'])
+})
+
+test('Strict checks cannot claim clean runtime or network results without instrumentation',async()=>{
+  const logs=[]
+  const source=buildVisualEgoScript({url:'http://127.0.0.1:49876/index.html',checks:{runtimeErrors:true,failedRequests:true}})
+  const page={
+    async goto(){},async waitForSelector(){},
+    async evaluate(){return {title:'x',textLength:1,hasHeading:true}}
+  }
+  const make=async name=>({name,ownership:'agent',spaceId:9,page:()=>page})
+  await vm.runInNewContext('(async()=>{\n'+source+'\n})()',{
+    createTaskSpace:make,taskSpace:make,console:{log:v=>logs.push(v)}
+  })
+  const result=JSON.parse(logs.find(v=>v.startsWith('__AGH_EGO__')).slice('__AGH_EGO__'.length))
+  assert.equal(result.ok,false)
+  assert.match(result.error,/无法核实|不支持|监听/)
+})
+
+test('Strict Ego verification observes only the checked page, including HTTP failures and runtime errors',async()=>{
+  const url='http://127.0.0.1:49876/index.html'
+  const run=async(checks,events)=>{
+    const logs=[],calls=[]
+    let opened=false
+    const source=buildVisualEgoScript({url,checks})
+    const page={
+      async cdp(method,params){calls.push(method)},
+      async events(){return opened?events:[{method:'Runtime.exceptionThrown',params:{exceptionDetails:{text:'before navigation'}}}]},
+      async goto(){opened=true},
+      async waitForSelector(){},
+      async evaluate(){return {title:'x',textLength:1,hasHeading:true}}
+    }
+    const make=async name=>({name,ownership:'agent',spaceId:9,page:()=>page})
+    await vm.runInNewContext('(async()=>{\n'+source+'\n})()',{
+      createTaskSpace:make,taskSpace:make,console:{log:v=>logs.push(v)},URL
+    })
+    const result=JSON.parse(logs.find(v=>v.startsWith('__AGH_EGO__')).slice('__AGH_EGO__'.length))
+    return {result,calls}
+  }
+  const clean=[
+    {method:'Runtime.executionContextCreated',params:{context:{id:1}}},
+    {method:'Network.requestWillBeSent',params:{type:'Document',requestId:'doc',request:{url,method:'GET'}}},
+    {method:'Network.responseReceived',params:{type:'Document',requestId:'doc',response:{url,status:200}}}
+  ]
+  const checks={runtimeErrors:true,failedRequests:true}
+  const basic=await run(null,clean)
+  assert.deepEqual(basic.calls,[])
+  assert.equal(basic.result.ok,true)
+  const good=await run(checks,clean)
+  assert.equal(good.result.ok,true,good.result.error)
+  assert.deepEqual(good.calls,['egoAutomated.disable','Runtime.enable','Network.enable'])
+  const failures=await run(checks,[...clean,
+    {method:'Runtime.exceptionThrown',params:{exceptionDetails:{text:'Uncaught',exception:{description:'TypeError: invalid'}}}},
+    {method:'Runtime.consoleAPICalled',params:{type:'error',args:[{value:'sample error'}]}},
+    {method:'Network.requestWillBeSent',params:{requestId:'img',request:{url:url+'?discard=true',method:'GET'}}},
+    {method:'Network.loadingFailed',params:{requestId:'img',errorText:'net::ERR_FAILED'}},
+    {method:'Network.responseReceived',params:{requestId:'js',response:{url:url+'?discard=true',status:404}}},
+    {method:'Network.responseReceived',params:{requestId:'ico',response:{url:'http://127.0.0.1:49876/favicon.ico',status:404}}}
+  ])
+  assert.equal(failures.result.ok,false)
+  assert.equal(failures.result.observed.runtimeErrors.length,2)
+  assert.equal(failures.result.observed.failedRequests.length,2)
+  assert.doesNotMatch(JSON.stringify(failures.result),/discard=true|before navigation/)
+  const noRuntime=await run({failedRequests:true},clean)
+  assert.deepEqual(noRuntime.calls,['Network.enable'])
+  const incomplete=await run(checks,[])
+  assert.equal(incomplete.result.ok,false)
+  assert.match(incomplete.result.error,/无法核实|未收到/)
+})

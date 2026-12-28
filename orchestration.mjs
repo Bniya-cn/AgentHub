@@ -1,15 +1,9 @@
-import {resolve,sep,dirname,posix,isAbsolute,join,relative} from 'node:path'
-import {lstatSync,realpathSync,readFileSync,readdirSync,statSync} from 'node:fs'
-import {safePath,relativeFile,protectedDoc,blocked} from './refs.mjs'
+import {resolve,sep,dirname,posix,isAbsolute} from 'node:path'
+import {lstatSync,realpathSync,readFileSync} from 'node:fs'
+import {safePath,relativeFile,protectedDoc} from './refs.mjs'
 import {listSandboxFiles} from './autonomous.mjs'
 import {classifyTaskDomain,scoreAgent,rankAgents,pickDynamicReviewer} from './team.mjs'
-
-let frameworkMod=null
-try{
-  frameworkMod=await import('./framework.mjs')
-}catch(err){
-  if(err?.code!=='ERR_MODULE_NOT_FOUND'&&err?.code!=='ERR_UNSUPPORTED_DIR_IMPORT')throw err
-}
+import {detectFramework} from './framework.mjs'
 
 export const AGENT_ROLES=Object.freeze({
   codex:'Codex',
@@ -47,83 +41,9 @@ export function frameworkDisplayName(kind=''){
   return kind||'前端框架'
 }
 
-function readJsonSafe(file){
-  try{return JSON.parse(readFileSync(file,'utf8'))}catch{return null}
-}
-
-function fileExists(file){
-  try{return lstatSync(file).isFile()}catch{return false}
-}
-
-function collectFrameworkFiles(realRepo,pkgRoot,subdirs,priorityRe){
-  const files=[]
-  const seen=new Set()
-  const walk=(dir,depth)=>{
-    if(depth>6||files.length>=80)return
-    let entries
-    try{entries=readdirSync(dir,{withFileTypes:true})}catch{return}
-    for(const entry of entries){
-      if(files.length>=80)return
-      if(blocked.test(entry.name)||entry.isSymbolicLink())continue
-      const full=join(dir,entry.name)
-      if(entry.isDirectory())walk(full,depth+1)
-      else if(entry.isFile()&&/\.(?:[jt]sx?|mjs|cjs|vue|svelte|css|s[ac]ss|less)$/i.test(entry.name)){
-        const rel=relativeFile(relative(realRepo,full))
-        if(safePath(rel)&&!protectedDoc.test(rel)&&!seen.has(rel)){
-          seen.add(rel);files.push(rel)
-        }
-      }
-    }
-  }
-  for(const sub of subdirs){
-    const target=join(pkgRoot,sub)
-    if(statSync(target,{throwIfNoEntry:false})?.isDirectory())walk(target,0)
-  }
-  files.sort((a,b)=>{
-    const pa=priorityRe.test(a)?0:1
-    const pb=priorityRe.test(b)?0:1
-    return pa-pb||(a<b?-1:a>b?1:0)
-  })
-  return files
-}
-
-// Lightweight fallback detector used only when sibling framework.mjs is absent during isolated runs.
-function fallbackDetectFramework(repoDir,entry='index.html'){
-  const realRepo=realpathSync(repoDir)
-  const entryDir=dirname(entry)
-  const candidates=[]
-  if(entryDir&&entryDir!=='.'){
-    const sub=resolve(realRepo,entryDir)
-    if(sub.startsWith(realRepo+sep)&&statSync(sub,{throwIfNoEntry:false})?.isDirectory())candidates.push(realpathSync(sub))
-  }
-  if(!candidates.includes(realRepo))candidates.push(realRepo)
-
-  for(const pkgRoot of candidates){
-    const pkg=readJsonSafe(join(pkgRoot,'package.json'))
-    const deps={...(pkg?.dependencies||{}),...(pkg?.devDependencies||{})}
-    const isNext=Boolean(deps.next)||['next.config.js','next.config.mjs','next.config.cjs','next.config.ts'].some(f=>fileExists(join(pkgRoot,f)))
-    if(isNext){
-      const files=collectFrameworkFiles(realRepo,pkgRoot,['app','src/app','pages','src/pages','components','src/components','styles','src'],/(?:^|\/)(?:page|layout|index|globals)\./i)
-      return {kind:'next',root:pkgRoot,files}
-    }
-    const isVite=Boolean(deps.vite)||['vite.config.ts','vite.config.js','vite.config.mts','vite.config.mjs','vite.config.cjs'].some(f=>fileExists(join(pkgRoot,f)))
-    if(isVite){
-      const kind=(deps.svelte||deps['@sveltejs/vite-plugin-svelte'])?'vite-svelte'
-        :(deps.vue||deps['@vitejs/plugin-vue'])?'vite-vue'
-        :(deps.react||deps['@vitejs/plugin-react']||deps['@vitejs/plugin-react-swc'])?'vite-react'
-        :'vite'
-      const files=collectFrameworkFiles(realRepo,pkgRoot,['src'],/(?:^|\/)(?:App|main|index)\./i)
-      return {kind,root:pkgRoot,files}
-    }
-  }
-  return null
-}
-
 export function detectVisualFramework(repoDir,entry='index.html',detector=null){
   const realRepo=realpathSync(repoDir)
-  const fn=typeof detector==='function'
-    ?detector
-    :(typeof frameworkMod?.detectFramework==='function'?frameworkMod.detectFramework:fallbackDetectFramework)
+  const fn=typeof detector==='function'?detector:detectFramework
   const raw=fn(realRepo,entry)
   if(!raw||typeof raw!=='object')return null
   const kind=typeof raw.kind==='string'?raw.kind.trim():''
@@ -290,14 +210,9 @@ export function validateAssertions(rawAssertions){
   return out
 }
 
-export function pickReviewerAgent({available,exclude=new Set(),preferred='cursor',agentStats=null,connections={}}){
-  const chosen=pickDynamicReviewer({available,exclude,stats:agentStats,preferred,connections})
-  return chosen?chosen.agent:''
-}
-
 export function validateOrchestrationPlan(rawPlan,{
   available={},lead='antigravity',peer='cursor',allFiles=[],entry='index.html',
-  agentStats=null,connections={},allowSharedFiles=false
+  official=false,agentStats=null,connections={},allowSharedFiles=false
 }={}){
   if(!rawPlan||typeof rawPlan!=='object')throw Error('主持人未返回有效的 JSON 编排计划。')
   const assertions=validateAssertions(rawPlan.assertions)
@@ -323,12 +238,14 @@ export function validateOrchestrationPlan(rawPlan,{
   let drafts
   if(pool.length<3&&rawWorkers.length>1){
     const mergedFiles=[...new Set(rawWorkers.flatMap(w=>cleanFiles(w?.files)))]
-    const mergedScope=rawWorkers.map(w=>cleanStr(w?.scope,240)).filter(Boolean).join('；').slice(0,500)
-    drafts=[{agent:rawWorkers[0]?.agent||lead,scope:mergedScope||'完成页面修改与交互',files:mergedFiles.slice(0,8)}]
+    const mergedScope=rawWorkers.map(w=>cleanStr(w?.scope,2000)).filter(Boolean).join('；').slice(0,4000)
+    const mergedSpec=rawWorkers.map(w=>cleanStr(w?.spec,12000)).filter(Boolean).join('\n\n').slice(0,16000)
+    drafts=[{agent:rawWorkers[0]?.agent||lead,scope:mergedScope||'完成页面修改与交互',...(mergedSpec?{spec:mergedSpec}:{}),files:mergedFiles.slice(0,8)}]
   }else{
     drafts=rawWorkers.map((w,i)=>({
       agent:typeof w?.agent==='string'?w.agent.trim():'',
-      scope:cleanStr(w?.scope,500)||('分工 '+(i+1)),
+      scope:cleanStr(w?.scope,4000)||('分工 '+(i+1)),
+      spec:cleanStr(w?.spec,12000),
       files:cleanFiles(w?.files)
     }))
   }
@@ -339,7 +256,7 @@ export function validateOrchestrationPlan(rawPlan,{
   const usedAgents=new Set()
   const assignedFiles=new Set()
   const reservedPick=pool.length>=drafts.length+1
-    ?pickDynamicReviewer({available,exclude:new Set(),stats:agentStats,preferred:peer,connections})
+    ?pickDynamicReviewer({official,available,exclude:new Set(),stats:agentStats,preferred:peer,connections})
     :null
   const reservedReviewer=reservedPick?.agent||''
 
@@ -388,20 +305,22 @@ export function validateOrchestrationPlan(rawPlan,{
         workerFiles.push(f)
       }
     }
-    workers.push({agent,scope:d.scope,files:workerFiles,label:'分工'+(i+1)})
+    workers.push({agent,scope:d.scope,...(d.spec?{spec:d.spec}:{}),files:workerFiles,label:'分工'+(i+1)})
     assignmentsMeta.push({agent,label:'分工'+(i+1),domain,reason})
   }
 
-  const reviewerPick=pickDynamicReviewer({available,exclude:usedAgents,stats:agentStats,preferred:peer,connections})
+  const reviewerPick=pickDynamicReviewer({official,available,exclude:usedAgents,stats:agentStats,preferred:peer,connections})
   const reviewer=reviewerPick?.agent||''
   if(!reviewer)throw Error('可用成员不足，无法分配独立复核成员。')
 
   // Require both parallel workers to hold non-empty file sets; otherwise collapse cleanly to 1 worker.
   let finalWorkers=workers
   if(workers.length===2&&(workers[0].files.length===0||workers[1].files.length===0)){
+    const mergedSpec=workers.map(w=>w.spec).filter(Boolean).join('\n\n').slice(0,16000)
     finalWorkers=[{
       agent:workers[0].agent,
-      scope:workers.map(w=>w.scope).filter(Boolean).join('；').slice(0,500),
+      scope:workers.map(w=>w.scope).filter(Boolean).join('；').slice(0,4000),
+      ...(mergedSpec?{spec:mergedSpec}:{}),
       files:[...new Set([...workers[0].files,...workers[1].files])].slice(0,8),
       label:'分工1'
     }]
@@ -418,13 +337,13 @@ export function validateOrchestrationPlan(rawPlan,{
   }
 }
 
-export function buildPlannerPrompt({entry,pick,allFiles,linkedFiles,available,lead,peer,framework=null,agentStats=null}){
+export function buildPlannerPrompt({official=false,entry,pick,allFiles,linkedFiles,available,lead,peer,framework=null,agentStats=null}){
   const availList=Object.keys(AGENT_ROLES)
     .filter(a=>available[a]===true)
     .map(a=>{
       const s=agentStats?.[a]
       const statNote=s&&s.runs>0?('（历史成功率 '+Math.round(s.successRate*100)+'%，成本效率 '+Math.round(s.costScore*100)+'%'+(s.quotaExhausted?'，当前额度受限':'')+'）'):''
-      return `- ${a}（${AGENT_ROLES[a]}）：${AGENT_SPECIALTIES[a]}${statNote}`
+      return `- ${a}（${AGENT_ROLES[a]}）：${official&&a==='claude'?'统筹规划、分工和复核':AGENT_SPECIALTIES[a]}${statNote}`
     })
     .join('\n')
   const pickBlock=pick
@@ -448,7 +367,7 @@ export function buildPlannerPrompt({entry,pick,allFiles,linkedFiles,available,le
     'assertions 必须是 1 至 20 条有序步骤，每项格式 {"selector":"CSS选择器","op":"操作或断言","value":"期望或输入字符串","property":"仅css需要"}：',
     '- 动作 op：click、fill、press（用于触发交互，不计入成功断言）',
     '- 断言 op：text、placeholder、visible、css（须含 property）、contains、count（非负整数字符串），必须至少包含 1 条断言 op。',
-    '仅输出 JSON {"answer":"简短中文计划","workers":[{"agent":"成员英文标识或auto","scope":"具体职责","files":["相对路径"]}],"assertions":[...]}。'
+    '仅输出 JSON {"answer":"简短中文计划","workers":[{"agent":"成员英文标识或auto","scope":"具体职责与详细修改要求（必要时可附目标代码片段）","files":["相对路径"]}],"assertions":[...]}。'
   ].filter(Boolean).join('\n')
 }
 

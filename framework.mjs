@@ -7,7 +7,8 @@ import {
 } from 'node:fs'
 import {homedir,tmpdir} from 'node:os'
 import {join,resolve,relative,dirname,extname,sep,isAbsolute} from 'node:path'
-import {windows,stopProcess} from './platform.mjs'
+import {windows} from './platform.mjs'
+import {stopProcess,scheduleForceSettle} from './process.mjs'
 import {safePath,relativeFile,protectedDoc} from './refs.mjs'
 
 const MAX_FW_COPY_FILES=8000
@@ -275,6 +276,22 @@ export function detectFramework(repoDir,entry='index.html'){
   return {kind,root,files}
 }
 
+const FRAMEWORK_INFO={
+  static:{label:'静态 HTML',defaultEntry:'index.html',autoEntry:false,needsTrustedTools:false,toolLabel:'独立静态预览服务'},
+  next:{label:'Next.js',defaultEntry:'',autoEntry:true,needsTrustedTools:true,toolLabel:'Next.js 本地开发服务'},
+  'vite-svelte':{label:'Vite · Svelte',defaultEntry:'index.html',autoEntry:false,needsTrustedTools:true,toolLabel:'Vite (Svelte) 本地开发服务'},
+  'vite-vue':{label:'Vite · Vue',defaultEntry:'index.html',autoEntry:false,needsTrustedTools:true,toolLabel:'Vite (Vue) 本地开发服务'},
+  'vite-react':{label:'Vite · React',defaultEntry:'index.html',autoEntry:false,needsTrustedTools:true,toolLabel:'Vite (React) 本地开发服务'}
+}
+
+// What the page shows for a folder, from the same detection the preview uses.
+export function detectWorkspaceFramework(dir){
+  let found=null
+  try{found=detectFramework(dir)}catch{}
+  const kind=found?.kind||'static'
+  return {kind,framework:kind,...FRAMEWORK_INFO[kind],...(found?{root:found.root,files:found.files}:{})}
+}
+
 function copyFrameworkProject(srcRoot,dstRoot){
   let copiedFiles=0,copiedBytes=0
   function walk(srcDir,dstDir,depth){
@@ -282,7 +299,9 @@ function copyFrameworkProject(srcRoot,dstRoot){
     let entries
     try{entries=readdirSync(srcDir,{withFileTypes:true})}catch{return}
     for(const entry of entries){
-      if(copiedFiles>=MAX_FW_COPY_FILES||copiedBytes>=MAX_FW_COPY_BYTES)return
+      if(copiedFiles>=MAX_FW_COPY_FILES||copiedBytes>=MAX_FW_COPY_BYTES){
+        throw Error('框架工程体积超出临时预览副本限制（已停止复制以防静默截断）。')
+      }
       if(entry.isSymbolicLink())continue
       const name=entry.name
       if(!name||name.startsWith('.')||SKIP_COPY_DIRS.has(name.toLowerCase())||SENSITIVE_SEG_RE.test(name))continue
@@ -298,8 +317,13 @@ function copyFrameworkProject(srcRoot,dstRoot){
         mkdirSync(dst,{recursive:true,mode:0o700})
         walk(src,dst,depth+1)
       }else if(st.isFile()){
-        if(st.nlink!==1||st.size>MAX_FW_FILE_BYTES)continue
-        if(copiedBytes+st.size>MAX_FW_COPY_BYTES)continue
+        if(st.nlink!==1)continue
+        if(st.size>MAX_FW_FILE_BYTES){
+          throw Error('框架工程单个文件超出临时预览副本单文件限制，已停止复制以防静默遗漏：'+name)
+        }
+        if(copiedBytes+st.size>MAX_FW_COPY_BYTES){
+          throw Error('框架工程体积超出临时预览副本限制（已停止复制以防静默截断）：'+name)
+        }
         let realFile
         try{realFile=realpathSync(src)}catch{continue}
         if(realFile!==src||!realFile.startsWith(srcRoot+sep))continue
@@ -647,22 +671,24 @@ function runFixedNodeCommand({args,cwd,env,signal,timeoutMs=120000}){
       return resolveRun({code:-1,durationMs:Date.now()-start,cancelled:false,timedOut:false,stdout:'',stderr:msg,output:msg})
     }
     let stdout='',stderr='',timedOut=false,cancelled=false,done=false
+    let cancelForceSettle=()=>{}
     const MAX_BUF=32768
-    const onAbort=()=>{cancelled=true;stopProcess(child)}
-    const timer=setTimeout(()=>{timedOut=true;stopProcess(child)},Math.min(300000,Math.max(2000,timeoutMs)))
+    const finish=code=>{
+      if(done)return
+      done=true
+      clearTimeout(timer)
+      cancelForceSettle()
+      signal?.removeEventListener('abort',onAbort)
+      const output=(code!==0&&stderr?stderr+(stdout?'\n'+stdout:''):stdout+(stderr?'\n'+stderr:'')).trim()
+      resolveRun({code:code??-1,durationMs:Date.now()-start,cancelled,timedOut,stdout:stdout.trim(),stderr:stderr.trim(),output})
+    }
+    const onAbort=()=>{cancelled=true;stopProcess(child);cancelForceSettle=scheduleForceSettle(child,()=>finish(-1),{graceMs:4000})}
+    const timer=setTimeout(()=>{timedOut=true;stopProcess(child);cancelForceSettle=scheduleForceSettle(child,()=>finish(-1),{graceMs:4000})},Math.min(300000,Math.max(2000,timeoutMs)))
     signal?.addEventListener('abort',onAbort,{once:true})
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
     child.stdout.on('data',b=>{stdout=appendBounded(stdout,b,MAX_BUF)})
     child.stderr.on('data',b=>{stderr=appendBounded(stderr,b,MAX_BUF)})
-    const finish=code=>{
-      if(done)return
-      done=true
-      clearTimeout(timer)
-      signal?.removeEventListener('abort',onAbort)
-      const output=(code!==0&&stderr?stderr+(stdout?'\n'+stdout:''):stdout+(stderr?'\n'+stderr:'')).trim()
-      resolveRun({code:code??-1,durationMs:Date.now()-start,cancelled,timedOut,stdout:stdout.trim(),stderr:stderr.trim(),output})
-    }
     child.on('error',err=>{stderr=appendBounded(stderr,'\n'+(err.code?err.code+' ':'')+err.message,MAX_BUF);finish(-1)})
     child.on('close',code=>finish(code??-1))
   })

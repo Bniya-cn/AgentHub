@@ -2,7 +2,8 @@ import {join,resolve,sep} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {spawn} from 'node:child_process'
 import {mkdirSync,readFileSync,lstatSync,realpathSync,rmSync} from 'node:fs'
-import {executable,windows,windowsCommand,stopProcess} from './platform.mjs'
+import {executable,windows,windowsCommand} from './platform.mjs'
+import {buildCleanEnv,stopProcess,scheduleForceSettle} from './process.mjs'
 import {inspectWorkspace,PreviewManager} from './workspace.mjs'
 
 const LOCAL_URL_RE=/^http:\/\/127\.0\.0\.1:\d+\/$/
@@ -27,10 +28,30 @@ export function inspectEgo({resolveBin=null}={}){
   return {ready:true,path,reason:''}
 }
 
-export function buildEgoFinishScript(numericId){
+// A version check must never retry a failed creation by opening a similarly named space.
+export function buildEgoSpaceOpenScript(taskName){
+  const name=safeJsonLiteral(taskName)
+  return `const modernSpace=typeof createTaskSpace==='function';
+const task=modernSpace?await createTaskSpace(${name}):await taskSpace(${name});
+if(((modernSpace||task.name!==undefined)&&task.name!==${name})||
+   ((modernSpace||task.ownership!==undefined)&&task.ownership!=='agent'))throw Error('Ego 验收空间不可用或已由用户接管。');`
+}
+
+export function buildEgoFinishScript(numericId,taskName=''){
   const id=typeof numericId==='boolean'?NaN:Number(numericId)
   if(!Number.isSafeInteger(id)||id<=0)throw Error('无效的 Ego 任务编号。')
-  return 'const task=await taskSpace('+id+');await task.finish({keep:[]});console.log("finished:"+(task.spaceId??task.id??'+id+'));\n'
+  const name=safeJsonLiteral(taskName)
+  // The modern API reopens by exact name. Its numeric ID must still be the one we created.
+  return `const modernSpace=typeof useTaskSpace==='function';
+if(modernSpace&&!${name})throw Error('缺少原验收空间的名称。');
+const task=modernSpace?await useTaskSpace(${name}):await taskSpace(${id});
+const owner=task.ownership;
+const actualId=task.spaceId??task.id??task.taskId;
+if(Number(actualId)!==${id}||typeof actualId==='boolean'||(modernSpace&&task.name!==${name})||
+   ((modernSpace||owner!==undefined)&&owner!=='agent'))throw Error('验收空间已变化或用户已接管，未关闭。');
+await task.finish({keep:[]});
+console.log('finished:'+actualId);
+`
 }
 
 export function buildEgoScript({url,preset='basic',expectedStep=2,taskName,shots={}}){
@@ -41,7 +62,7 @@ export function buildEgoScript({url,preset='basic',expectedStep=2,taskName,shots
   const cfg=JSON.stringify({url,preset,expectedStep:step,shots})
   if(preset==='basic'){
     return `const cfg=${cfg};
-const task=await taskSpace(${JSON.stringify(safeName)});
+${buildEgoSpaceOpenScript(safeName)}
 const taskId=[task&&task.spaceId,task&&task.id,task&&task.taskId].map(v=>typeof v==='boolean'?NaN:Number(v)).find(n=>Number.isSafeInteger(n)&&n>0)||0;
 if(taskId>0)console.log(${JSON.stringify(EGO_TASK_MARK)}+taskId);
 const result={taskId,ok:false,preset:'basic',title:'',textLength:0,observed:{},checks:[],error:''};
@@ -70,9 +91,9 @@ try{
 }
 `
   }
-  // Controlled VCT interactive quick-size verification adhering strictly to Ego v2.2.1 contract.
+  // The dev launcher imports the overlay asynchronously. The existing heading is not a ready signal.
   return `const cfg=${cfg};
-const task=await taskSpace(${JSON.stringify(safeName)});
+${buildEgoSpaceOpenScript(safeName)}
 const taskId=[task&&task.spaceId,task&&task.id,task&&task.taskId].map(v=>typeof v==='boolean'?NaN:Number(v)).find(n=>Number.isSafeInteger(n)&&n>0)||0;
 if(taskId>0)console.log(${JSON.stringify(EGO_TASK_MARK)}+taskId);
 const result={taskId,ok:false,preset:'vct-quick-size',title:'',observed:{expectedStep:cfg.expectedStep},checks:[],error:''};
@@ -81,6 +102,11 @@ try{
   await p.goto(cfg.url);
   await p.waitForSelector('#vct-launch',{timeout:8000});
   await p.click('#vct-launch');
+  if(typeof p.waitForFunction==='function'){
+    await p.waitForFunction(()=>Boolean(document.querySelector('vct-root')?.shadowRoot?.querySelector('#edit-section')),undefined,{timeout:8000});
+  }else{
+    await p.waitForSelector('vct-root',{timeout:8000});
+  }
   await p.waitForSelector('h1',{timeout:8000});
   await p.click('h1');
   const ready=await p.evaluate(async()=>{
@@ -92,7 +118,7 @@ try{
       const down=sr?.querySelector('#quick-size-down-btn');
       const reset=sr?.querySelector('#reset-draft-btn');
       const h1=document.querySelector('h1');
-      if(edit&&up&&down&&reset&&h1){
+      if(edit&&up&&down&&reset&&h1&&edit.getClientRects().length&&!up.disabled&&!down.disabled){
         const fs=parseFloat(getComputedStyle(h1).fontSize);
         return {found:true,initial:Math.round(fs*10)/10,title:document.title||''};
       }
@@ -152,8 +178,8 @@ try{
   const step=cfg.expectedStep;
   const near=(a,b)=>typeof a==='number'&&typeof b==='number'&&Math.abs(a-b)<=0.2;
   const okUp1=near(afterUp1,initial+step);
-  const okUp2=near(afterUp2,afterUp1+step);
-  const okDown=near(afterDown,afterUp2-step);
+  const okUp2=near(afterUp2,initial+step*2);
+  const okDown=near(afterDown,initial+step);
   const okReset=near(afterReset,initial);
   result.observed={initial,afterUp1,afterUp2,afterDown,afterReset,expectedStep:step};
   const seq=initial+'→'+afterUp1+'→'+afterUp2+'→'+afterDown+'→'+afterReset;
@@ -190,27 +216,29 @@ function execEgoNodejs({egoPath,script,signal,timeoutMs=60000}){
     let child
     try{
       const spec=windows?windowsCommand(egoPath,['nodejs']):{file:egoPath,args:['nodejs']}
-      child=spawn(spec.file,spec.args,{shell:false,detached:!windows,windowsHide:true,windowsVerbatimArguments:spec.windowsVerbatimArguments,stdio:['pipe','pipe','pipe']})
+      child=spawn(spec.file,spec.args,{env:buildCleanEnv(),shell:false,detached:!windows,windowsHide:true,windowsVerbatimArguments:spec.windowsVerbatimArguments,stdio:['pipe','pipe','pipe']})
     }catch(err){
       return resolveRun({code:-1,durationMs:Date.now()-start,cancelled:false,timedOut:false,stdout:'',stderr:'启动 ego-browser 失败：'+(err.code?err.code+' ':'')+err.message})
     }
     let stdout='',stderr='',timedOut=false,cancelled=false,done=false
+    let cancelForceSettle=()=>{}
     const MAX_BUF=262144
-    const onAbort=()=>{cancelled=true;stopProcess(child)}
-    const timer=setTimeout(()=>{timedOut=true;stopProcess(child)},Math.min(120000,Math.max(200,timeoutMs)))
+    const finish=code=>{
+      if(done)return
+      done=true
+      clearTimeout(timer)
+      cancelForceSettle()
+      signal?.removeEventListener('abort',onAbort)
+      resolveRun({code:code??-1,durationMs:Date.now()-start,cancelled,timedOut,stdout,stderr})
+    }
+    const onAbort=()=>{cancelled=true;stopProcess(child);cancelForceSettle=scheduleForceSettle(child,()=>finish(-1),{graceMs:4000})}
+    const timer=setTimeout(()=>{timedOut=true;stopProcess(child);cancelForceSettle=scheduleForceSettle(child,()=>finish(-1),{graceMs:4000})},Math.min(120000,Math.max(200,timeoutMs)))
     signal?.addEventListener('abort',onAbort,{once:true})
     child.stdin.on('error',()=>{})
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
     child.stdout.on('data',b=>{stdout=appendBounded(stdout,b,MAX_BUF)})
     child.stderr.on('data',b=>{stderr=appendBounded(stderr,b,MAX_BUF)})
-    const finish=code=>{
-      if(done)return
-      done=true
-      clearTimeout(timer)
-      signal?.removeEventListener('abort',onAbort)
-      resolveRun({code:code??-1,durationMs:Date.now()-start,cancelled,timedOut,stdout,stderr})
-    }
     child.on('error',err=>{stderr=appendBounded(stderr,'\n'+(err.code?err.code+' ':'')+err.message,MAX_BUF);finish(-1)})
     child.on('close',code=>finish(code??-1))
     try{child.stdin.end(script)}catch{}
@@ -391,6 +419,7 @@ export async function runPageVerification({
       if(signal?.aborted)throw Error('任务已停止')
       const tStart=Date.now()
       const stamp='a'+attempt+'-'+target+'-'+randomUUID().slice(0,6)
+      const taskName='agenthub-'+target+'-'+stamp
       const shotDefs=preset==='vct-quick-size'
         ?[
           {key:'up',file:stamp+'-up.png',label:(target==='vue'?'Vue':'React')+' 点选调优字号放大截图'},
@@ -411,7 +440,7 @@ export async function runPageVerification({
           })
           continue
         }
-        const script=buildEgoScript({url:prev.url,preset,expectedStep:step,taskName:'agenthub-'+target+'-'+stamp,shots})
+        const script=buildEgoScript({url:prev.url,preset,expectedStep:step,taskName,shots})
         let execRes
         try{
           execRes=await runScript({script,signal,target,url:prev.url,workDir:pm.workDirOf?.(previewKey)||''})
@@ -430,7 +459,11 @@ export async function runPageVerification({
         }
         const cancelled=Boolean(execRes?.cancelled||signal?.aborted)
         const timedOut=Boolean(!cancelled&&execRes?.timedOut)
-        const ok=Boolean(!cancelled&&!timedOut&&execRes?.code===0&&parsed?.ok===true&&validShots.length>0)
+        const measured=parsed?.observed
+        const traceOk=preset!=='vct-quick-size'||(Number.isFinite(measured?.initial)&&measured.initial>0&&
+          ['afterUp1','afterUp2','afterDown','afterReset'].every((key,i)=>Number.isFinite(measured[key])&&
+            Math.abs(measured[key]-(measured.initial+[1,2,1,0][i]*step))<=0.2))
+        const ok=Boolean(!cancelled&&!timedOut&&execRes?.code===0&&parsed?.ok===true&&traceOk&&validShots.length===shotDefs.length)
         let error=''
         if(cancelled){
           error='页面验收已取消'
@@ -444,8 +477,10 @@ export async function runPageVerification({
         }else if(execRes?.code!==0){
           const detail=formatRawOutputReason(execRes,{includeMarkerFallback:false})
           error='Ego 进程异常退出（exitCode='+(execRes?.code??-1)+(detail?'：'+detail:'')+'）'
-        }else if(!validShots.length){
-          error='未生成有效的本地 PNG 验收截图，不能标为通过'
+        }else if(!traceOk){
+          error='字号实测轨迹缺失或与期望步长 '+step+' 不一致，不能标为通过'
+        }else if(validShots.length!==shotDefs.length){
+          error=validShots.length?'缺少字号调整或重置截图，不能标为通过':'未生成有效的本地 PNG 验收截图，不能标为通过'
         }
         results.push({
           target,ok,url:prev.url,durationMs:Date.now()-tStart,
@@ -456,7 +491,7 @@ export async function runPageVerification({
         })
       }finally{
         if(egoTaskId>0){
-          try{await runScript({script:buildEgoFinishScript(egoTaskId),signal:null,target,cleanup:true})}catch{}
+          try{await runScript({script:buildEgoFinishScript(egoTaskId,taskName),signal:null,target,cleanup:true})}catch{}
         }
         pm.stop(previewKey)
       }
@@ -560,7 +595,7 @@ export function buildEgoBrowseScript({url,taskName,waitMs=4500}={}){
   const safeWait=Math.min(10000,Math.max(300,Math.round(Number(waitMs)||4500)))
   const cfg=safeJsonLiteral({url:safeUrl,waitMs:safeWait,maxText:BROWSE_MAX_TEXT})
   return `const cfg=${cfg};
-const task=await taskSpace(${safeJsonLiteral(safeName)});
+${buildEgoSpaceOpenScript(safeName)}
 const taskId=[task&&task.spaceId,task&&task.id,task&&task.taskId].map(v=>typeof v==='boolean'?NaN:Number(v)).find(n=>Number.isSafeInteger(n)&&n>0)||0;
 if(taskId>0)console.log(${JSON.stringify(EGO_TASK_MARK)}+taskId);
 const result={taskId,ok:false,preset:'browse',url:'',title:'',text:'',httpStatus:0,hasErrorDom:false,error:''};
@@ -771,7 +806,7 @@ export async function browseForTask(opts){
     signal?.removeEventListener('abort',onCallerAbort)
     if(egoTaskId>0){
       try{
-        await runScript({script:buildEgoFinishScript(egoTaskId),signal:null,url:safeUrl,cleanup:true,timeoutMs:20000})
+        await runScript({script:buildEgoFinishScript(egoTaskId,taskName),signal:null,url:safeUrl,cleanup:true,timeoutMs:20000})
       }catch{}
     }
   }

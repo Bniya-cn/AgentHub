@@ -27,7 +27,7 @@ import {
   normalizePlanSpec,
   normalizeProductSpec
 } from './artifact-docs.mjs'
-import {buildVideoPrompt,generateVideoArtifact,inspectVideoDeps,normalizeVideoSpec} from './artifact-video.mjs'
+import {buildVideoPrompt,generateVideoArtifact,normalizeVideoSpec} from './artifact-video.mjs'
 import {buildModelPrompt,generateModelArtifact,normalizeModelSpec} from './artifact-model.mjs'
 import {buildImagePrompt,generateImageArtifact,normalizeImageSpec} from './artifact-image.mjs'
 
@@ -43,54 +43,6 @@ const GENERATORS={
   video:{buildPrompt:buildVideoPrompt,normalize:normalizeVideoSpec,generate:generateVideoArtifact},
   model:{buildPrompt:buildModelPrompt,normalize:normalizeModelSpec,generate:generateModelArtifact},
   image:{buildPrompt:buildImagePrompt,normalize:normalizeImageSpec,generate:generateImageArtifact}
-}
-
-export function inspectArtifactCapabilities({resolveBin=executable}={}){
-  const videoDep=inspectVideoDeps({resolveBin})
-  return {
-    pptx:{
-      kind:'pptx',
-      label:KIND_META.pptx.label,
-      status:'ready',
-      missing:[],
-      detail:'使用 Node 内置压缩引擎导出标准可编辑多页 PPTX 与视觉预览，无付费接口。'
-    },
-    product:{
-      kind:'product',
-      label:KIND_META.product.label,
-      status:'ready',
-      missing:[],
-      detail:'本地确定性导出结构化 PRD Markdown、摘要预览图与静态打印版 HTML。'
-    },
-    plan:{
-      kind:'plan',
-      label:KIND_META.plan.label,
-      status:'ready',
-      missing:[],
-      detail:'本地确定性导出完整策划 Markdown、时间线预览图与静态打印版 HTML。'
-    },
-    video:{
-      kind:'video',
-      label:KIND_META.video.label,
-      status:videoDep.status,
-      missing:videoDep.missing,
-      detail:videoDep.detail
-    },
-    model:{
-      kind:'model',
-      label:KIND_META.model.label,
-      status:'ready',
-      missing:[],
-      detail:'使用 Node 原生几何内核导出 Wavefront OBJ + MTL 及真实网格三视图 SVG 预览。'
-    },
-    image:{
-      kind:'image',
-      label:KIND_META.image.label,
-      status:'ready',
-      missing:[],
-      detail:'本地确定性导出主题定制高清矢量 SVG 海报与视觉说明，无付费生图接口。'
-    }
-  }
 }
 
 function toPublicRecord(manifest){
@@ -383,6 +335,9 @@ export async function executeArtifact({
       team:false,
       engineering:false,
       image:false,
+      relayMode:'artifact',
+      userText:cleanPrompt,
+      localize:chosenAgent==='claude',
       progress
     })
   }catch(err){

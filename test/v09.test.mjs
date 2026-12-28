@@ -98,7 +98,7 @@ test('Ego 合同脚本、缺失明确失败、VCT 交互断言与双框架截图
   assert.equal(missingRes.ok,false)
   assert.match(missingRes.summary,/ego-browser/)
 
-  // Verify fixed Ego v2.2.1 script adheres to exact contract and configurable expectedStep.
+  // Check both generations of the task API and the requested step.
   const script=buildEgoScript({
     url:'http://127.0.0.1:41234/',
     preset:'vct-quick-size',
@@ -106,6 +106,7 @@ test('Ego 合同脚本、缺失明确失败、VCT 交互断言与双框架截图
     taskName:'agenthub-vct-test',
     shots:{up:join(root,'up.png'),reset:join(root,'reset.png')}
   })
+  assert.ok(script.includes('await createTaskSpace('))
   assert.ok(script.includes('await taskSpace('))
   assert.ok(script.includes("task.page('p1')"))
   assert.ok(script.includes('#vct-launch'))
@@ -138,9 +139,15 @@ process.on('SIGTERM',()=>{s.close();process.exit(0)})
 
   const finishedIds=[]
   let nextEgoId=100
-  const egoRunner=async({script:code})=>{
-    const m=code.match(/await taskSpace\((\d+)\);await task\.finish\(\{keep:\[\]\}\)/)
-    if(m){finishedIds.push(Number(m[1]));return {code:0,stdout:'done',stderr:''}}
+  const egoRunner=async({script:code,cleanup})=>{
+    if(cleanup){
+      const finish=Object.getPrototypeOf(async function(){}).constructor
+      await new finish('taskSpace','console',code)(
+        async id=>({spaceId:id,finish:async opts=>{assert.deepEqual(opts,{keep:[]});finishedIds.push(id)}}),
+        {log(){}}
+      )
+      return {code:0,stdout:'done',stderr:''}
+    }
     const id=++nextEgoId
     const upMatch=code.match(/"up":"([^"]+)"/)
     const resetMatch=code.match(/"reset":"([^"]+)"/)

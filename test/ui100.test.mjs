@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {createApp,APP_VERSION,detectWorkspaceFramework,compareSemver,validateBranchName,validateArtifactFile} from '../server.mjs'
+import {detectWorkspaceFramework} from '../framework.mjs'
+import {createApp,APP_VERSION,compareSemver,validateBranchName,validateArtifactFile} from '../server.mjs'
 import {
   ARTIFACT_KINDS,
   validateBranchName as uiValidateBranchName,
@@ -155,7 +156,7 @@ test('server 1.3.0 健康检查、静态资源、安全边界与缺失 artifacts
   assert.equal(APP_VERSION,'1.3.0')
 
   // All workbench static assets including hub100.js are served with strict headers.
-  for(const path of ['/','/app.js','/diff.js','/hub100.js','/style.css','/vct-embed.js','/vct-embed.css']){
+  for(const path of ['/','/app.js','/diff.js','/hub100.js','/continuity.js','/style.css','/vct-embed.js','/vct-embed.css']){
     const r=await fetch(base+path)
     assert.equal(r.status,200,'expected 200 for '+path)
     assert.equal(r.headers.get('x-content-type-options'),'nosniff')
@@ -589,9 +590,10 @@ test('hub100.js 前端安全渲染、版本比较、成本耗时、teamEvents �
   assert.equal(fwVite.defaultEntry,'index.html')
   assert.equal(fwVite.needsTrustedTools,true)
 
-  // Branch record extraction handles multiple backend shapes cleanly.
-  assert.equal(extractBranchRecord({branchPublish:{branch:'agenthub/t1',commit:'abc1234',rolledBack:false}}).branch,'agenthub/t1')
-  assert.equal(extractBranchRecord({autonomous:{branch:{name:'agenthub/t2',rolledBack:true}}}).rolledBack,true)
+  // The record hub.mjs saves in `gitBranch`, before and after a rollback.
+  assert.deepEqual(extractBranchRecord({gitBranch:{status:'published',branch:'agenthub/t1',commit:'abc1234',at:5}}),{branch:'agenthub/t1',commit:'abc1234',at:5,rolledBack:false,rolledBackAt:null})
+  assert.equal(extractBranchRecord({gitBranch:{status:'rolled_back',branch:'agenthub/t2',rolledBackAt:9}}).rolledBack,true)
+  assert.equal(extractBranchRecord({id:'t3'},new Map([['p:t3',{branch:'agenthub/t3'}]]),'p').branch,'agenthub/t3')
   assert.equal(extractBranchRecord({}),null)
 })
 

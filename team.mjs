@@ -5,6 +5,7 @@ import {randomUUID} from 'node:crypto'
 import {diffLines} from './public/diff.js'
 import {safePath,protectedDoc} from './refs.mjs'
 import {executable,windows,windowsCommand} from './platform.mjs'
+import {buildCleanEnv} from './process.mjs'
 
 export const TEAM_AGENTS=Object.freeze(['codex','claude','cursor','antigravity'])
 
@@ -40,6 +41,7 @@ export const AGENT_PROFILES=Object.freeze({
 })
 
 const QUOTA_ERROR_RE=/quota\s*(?:reached|exceeded|exhausted|limit)|usage\s*limit\s*reached|insufficient[_\s-]*quota|rate\s*limit|too\s+many\s+requests|\b429\b|额度(?:已)?用尽|额度不足|配额(?:已)?(?:用尽|满|不足)/i
+const DISAGREE_NEGATION_RE=/(?:没有异议|无异议|没有分歧|无分歧|并无异议|并无分歧|不反对|完全同意|同意该方案|赞成该方案|\bno\s+(?:objection|objections|disagreement|disagreements|conflict|dissent)\b|\bwithout\s+objection\b|\bi\s+agree\b)/gi
 const DISAGREE_TEXT_RE=/(?:不同意|我反对|存在分歧|有分歧|持反对|异议|观点冲突|方案冲突|不建议采用|不赞成|反对该方案|分歧点|disagree|strongly\s+object|conflicting\s+approach)/i
 const BRANCH_NAME_RE=/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}$/
 const MAX_TEAM_EVENTS=200
@@ -183,12 +185,12 @@ export function scoreAgent({agent,domain='code',role='worker',stats=null,costWei
   }
 }
 
-export function rankAgents({available={},exclude=new Set(),domain='code',role='worker',stats=null,preferred='',connections={}}={}){
+export function rankAgents({official=false,available={},exclude=new Set(),domain='code',role='worker',stats=null,preferred='',connections={}}={}){
   const ex=exclude instanceof Set?exclude:new Set(Array.isArray(exclude)?exclude:[])
   const effectiveStats=stats||computeAgentStats([],connections)
   const scored=[]
   for(const a of TEAM_AGENTS){
-    if(available[a]!==true||ex.has(a)||(a==='claude'&&role!=='worker')||connections[a]==='额度用尽'||connections[a]==='待登录'||effectiveStats[a]?.quotaExhausted)continue
+    if(available[a]!==true||ex.has(a)||(!official&&a==='claude'&&role!=='worker')||connections[a]==='额度用尽'||connections[a]==='待登录'||effectiveStats[a]?.quotaExhausted)continue
     const item=scoreAgent({agent:a,domain,role,stats:effectiveStats})
     if(item)scored.push(item)
   }
@@ -202,8 +204,8 @@ export function rankAgents({available={},exclude=new Set(),domain='code',role='w
   return scored
 }
 
-export function pickDynamicReviewer({available={},exclude=new Set(),stats=null,preferred='cursor',connections={}}={}){
-  const ranked=rankAgents({available,exclude,domain:'review',role:'reviewer',stats,preferred,connections})
+export function pickDynamicReviewer({official=false,available={},exclude=new Set(),stats=null,preferred='cursor',connections={}}={}){
+  const ranked=rankAgents({official,available,exclude,domain:'review',role:'reviewer',stats,preferred,connections})
   if(!ranked.length)return null
   const pref=ranked.find(x=>x.agent===preferred)
   if(pref&&!pref.quotaExhausted&&(pref.runs<2||(pref.successRate>=0.45&&ranked[0].score-pref.score<=0.18))){
@@ -213,12 +215,12 @@ export function pickDynamicReviewer({available={},exclude=new Set(),stats=null,p
 }
 
 export function selectFailoverAgent({
-  failedAgent='',role='worker',available={},exhausted=new Set(),writers=new Set(),
+  official=false,failedAgent='',role='worker',available={},exhausted=new Set(),writers=new Set(),
   reviewer='',domain='code',stats=null,connections={},exclude=new Set()
 }={}){
   const blocked=new Set(exclude instanceof Set?exclude:Array.isArray(exclude)?exclude:[])
   if(failedAgent)blocked.add(failedAgent)
-  if(!['worker','lead'].includes(role))blocked.add('claude')
+  if(!official&&!['worker','lead'].includes(role))blocked.add('claude')
   for(const a of exhausted instanceof Set?exhausted:[])blocked.add(a)
   if(role==='reviewer'){
     // Independent reviewer MUST NEVER share identity with any agent that participated in writing.
@@ -229,6 +231,7 @@ export function selectFailoverAgent({
     for(const w of writers instanceof Set?writers:[])blocked.add(w)
   }
   const ranked=rankAgents({
+    official,
     available,
     exclude:blocked,
     domain:role==='reviewer'?'review':domain,
@@ -277,8 +280,14 @@ export function detectDisagreement(entries=[]){
   const flagged=[]
   for(const e of valid){
     const d=e.data&&typeof e.data==='object'?e.data:null
+    if(e.disagree===false||d?.disagree===false)continue
     const structuredFlag=Boolean(e.disagree===true||d?.disagree===true||d?.dissent||d?.conflict)
-    if(structuredFlag||DISAGREE_TEXT_RE.test(e.answer)){
+    if(structuredFlag){
+      flagged.push(e)
+      continue
+    }
+    const cleaned=e.answer.replace(DISAGREE_NEGATION_RE,'')
+    if(DISAGREE_TEXT_RE.test(cleaned)){
       flagged.push(e)
     }
   }
@@ -422,7 +431,7 @@ export function formatMergeConflicts(filePath,conflicts,leftAgent='worker1',righ
 function runGit(repoDir,args,{env=null,input=undefined}={}){
   const gitBin=executable('git')||'git'
   const spec=windows?windowsCommand(gitBin,args):{file:gitBin,args}
-  const mergedEnv={...process.env,...(env||{})}
+  const mergedEnv=buildCleanEnv(env||{})
   try{
     return execFileSync(spec.file,spec.args,{
       cwd:repoDir,

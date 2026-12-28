@@ -7,7 +7,7 @@ import {Hub} from '../hub.mjs'
 test('群内自动分派三人、等待回复、总指挥接续；不写文件',async t=>{
  const root=mkdtempSync(join(tmpdir(),'group-'))
  const calls=[]
- const hub=new Hub(root,async opts=>{calls.push(opts);return {answer:opts.agent+' 反馈',session:opts.session||crypto.randomUUID()}})
+ const hub=new Hub(root,async opts=>{calls.push(opts);return {answer:opts.agent+' 反馈',session:opts.session||crypto.randomUUID()}},{availability:()=>({codex:true,antigravity:true,claude:true,cursor:true})})
  t.after(()=>{hub.close();rmSync(root,{recursive:true,force:true})})
  const id=hub.list()[0].id
  hub.submit(id,{mode:'team',room:'group',lead:'codex',text:'评审接入',key:'group1'})

@@ -36,11 +36,13 @@ export default async function* reporter(source){
 `
 }
 
+export function checkJs(code,type){
+  const env=process.env.SystemRoot?{SystemRoot:process.env.SystemRoot}:{}
+  return spawnSync(process.execPath,['--check','--input-type='+type,'-'],{input:code,encoding:'utf8',timeout:5000,env,windowsHide:true})
+}
+
 function checkJsSyntax(code,name,before){
-  const run=(src,type)=>{
-    const env=process.env.SystemRoot?{SystemRoot:process.env.SystemRoot}:{}
-    return spawnSync(process.execPath,['--check','--input-type='+type,'-'],{input:src,encoding:'utf8',timeout:5000,env,windowsHide:true})
-  }
+  const run=checkJs
   let type=/\.cjs$/i.test(name)?'commonjs':'module'
   let res=run(code,type)
   if(res.status!==0&&/\.js$/i.test(name)&&typeof before==='string'){
@@ -57,12 +59,12 @@ function safeDirRel(rel){
 
 function copyTree(srcRoot,dstRoot){
   let copiedFiles=0,copiedBytes=0
+  const MAX_FILES=4000,MAX_BYTES=32*1024*1024
   function walk(srcDir,dstDir,depth){
     if(depth>12)return
     let entries
     try{entries=readdirSync(srcDir,{withFileTypes:true})}catch{return}
     for(const entry of entries){
-      if(copiedFiles>=4000||copiedBytes>=32*1024*1024)return
       if(blocked.test(entry.name)||entry.isSymbolicLink())continue
       const src=join(srcDir,entry.name),dst=join(dstDir,entry.name)
       if(entry.isDirectory()){
@@ -71,8 +73,13 @@ function copyTree(srcRoot,dstRoot){
       }else if(entry.isFile()){
         let stat
         try{stat=lstatSync(src)}catch{continue}
-        if(stat.isSymbolicLink()||!stat.isFile()||stat.size>2*1024*1024)continue
-        if(copiedBytes+stat.size>32*1024*1024)continue
+        if(stat.isSymbolicLink()||!stat.isFile())continue
+        if(stat.size>2*1024*1024){
+          throw Error(`工程中存在超大单文件（${relative(srcRoot,src)}，>${Math.round(stat.size/1024/1024*10)/10} MB > 2 MB 上限），已中止复制以避免静默遗漏。`)
+        }
+        if(copiedFiles+1>MAX_FILES||copiedBytes+stat.size>MAX_BYTES){
+          throw Error(`工程沙盒副本超出容量上限（>${MAX_FILES} 文件或 >32 MB），已中止复制以避免静默截断。`)
+        }
         writeFileSync(dst,readFileSync(src))
         copiedFiles++;copiedBytes+=stat.size
       }
@@ -104,7 +111,7 @@ export function discoverTests(repoDir){
 }
 
 export function validateTestSuite(root,p,dir,testSuite){
-  if(!dir||dir!==folder(root,p.id)||!isGitMarker(dir))throw Error('关联工程已变化，请重新选择。')
+  if(!dir||dir!==folder(root,p.id))throw Error('关联工作区已变化，请重新选择。')
   if(!testSuite||testSuite.runner!=='node-test')throw Error('仅支持固定测试命令 node --test。')
   if(!Array.isArray(testSuite.files)||testSuite.files.length<1||testSuite.files.length>40)throw Error('请至少选择 1 个已存在的基准测试文件（最多 40 个）。')
   const seen=new Set(),files=[],baselineTests=[]
@@ -666,7 +673,7 @@ export function runIsolatedTests({sandboxRoot,workDir,tmpDir,homeDir,files,signa
 }
 
 export function applyBatch(root,p,dir,changes,baselineTests=[],hooks={}){
-  if(!dir||dir!==folder(root,p.id)||!isGitMarker(dir))throw Error('关联工程已变化，请重新选择。')
+  if(!dir||dir!==folder(root,p.id))throw Error('关联工作区已变化，请重新选择。')
   if(!Array.isArray(changes)||!changes.length||changes.length>12)throw Error('没有可写回的有效变更。')
   const pnpmMode=Boolean(hooks?.pnpmMode)
   const baselineSet=new Set()
@@ -748,7 +755,7 @@ export function applyBatch(root,p,dir,changes,baselineTests=[],hooks={}){
 }
 
 export function undoBatch(root,p,dir,changes,createdDirs=[]){
-  if(!dir||dir!==folder(root,p.id)||!isGitMarker(dir))throw Error('关联工程已变化，请重新选择。')
+  if(!dir||dir!==folder(root,p.id))throw Error('关联工作区已变化，请重新选择。')
   if(!Array.isArray(changes)||!changes.length)throw Error('没有可撤回的变更。')
   const prepared=[]
   // Phase 1: verify every target file still matches the written content before reverting anything.

@@ -475,10 +475,11 @@ test('VCT 内嵌预览接线与点选元素指引文案回归检查',()=>{
   assert.ok(embedScriptIdx!==-1&&appScriptIdx!==-1&&embedScriptIdx<appScriptIdx,'vct-embed.js must load before app.js')
 
   // public/app.js invokes window.renderVctEmbed(project) at the end of draw() right after #actionHint updates.
-  const drawMatch=appSrc.match(/function draw\(scroll=false\)\{[\s\S]*?\n\}/)
+  const drawMatch=appSrc.match(/function draw\s*\(\s*scroll\s*=\s*false\s*\)\s*\{[\s\S]*?\n\}/)
   assert.ok(drawMatch,'draw() must exist in public/app.js')
   const drawBody=drawMatch[0]
-  const hintIdx=drawBody.indexOf("$('#actionHint').innerHTML=")
+  const hintMatch=drawBody.match(/\$\('#actionHint'\)\.innerHTML\s*=/)
+  const hintIdx=hintMatch?hintMatch.index:-1
   const embedCallIdx=drawBody.indexOf('window.renderVctEmbed(project)')
   assert.ok(hintIdx!==-1&&embedCallIdx>hintIdx,'window.renderVctEmbed(project) must run after #actionHint update in draw()')
 

@@ -7,7 +7,6 @@ import {executable} from '../platform.mjs'
 import {readZip} from '../artifact-zip.mjs'
 import {
   ARTIFACT_KINDS,
-  inspectArtifactCapabilities,
   listArtifacts,
   executeArtifact,
   readArtifact
@@ -104,17 +103,6 @@ test('契约与空态：listArtifacts 同步返回数组，校验非法 kind/pro
   const initial=listArtifacts(root,'proj-empty')
   assert.ok(Array.isArray(initial))
   assert.equal(initial.length,0)
-
-  // Inspect local capabilities without leaking absolute paths.
-  const caps=inspectArtifactCapabilities({resolveBin:()=>''})
-  assert.equal(caps.pptx.status,'ready')
-  assert.equal(caps.product.status,'ready')
-  assert.equal(caps.plan.status,'ready')
-  assert.equal(caps.model.status,'ready')
-  assert.equal(caps.image.status,'ready')
-  assert.equal(caps.video.status,'missing')
-  assert.equal(JSON.stringify(caps).includes(root),false)
-  assert.equal(/\/Users\/|\/opt\/|C:\\/i.test(JSON.stringify(caps)),false)
 
   // Invalid inputs are rejected cleanly with Chinese errors and no root path leakage.
   const dummyRunner=async()=>({answer:'ok',data:{answer:'ok'}})

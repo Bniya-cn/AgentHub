@@ -1,4 +1,5 @@
 import {parseAgentReply} from './agents.mjs'
+import {assertSafeForClaude,inspectClaudeInput,CLAUDE_RELAY_VERSION} from './claude-relay.mjs'
 
 // Secrets and the temporary model list never enter the project store.
 export function apiEndpoint(value){
@@ -39,16 +40,22 @@ export async function listModels(profile,signal){
  return ids
 }
 export async function apiReply(profile,options){
- const {agent,choice,prompt,signal,structured,progress,image,imagePaths}=options
+ const {agent,choice,prompt,signal,structured,progress,image,imagePaths,noChinese}=options
  if(image||imagePaths?.length)throw Error('当前外接服务仅支持文本，请切回本机 Codex 使用图片。')
+ const enforceNoChinese=agent==='claude'||noChinese===true
+ // Defense-in-depth Fail-Closed gate for Claude seat even when routed to an external API.
+ if(enforceNoChinese)assertSafeForClaude(prompt)
  const model=choice?.model||profile.model
  if(!profile.models.includes(model))throw Error('模型不可用，请重新选择。')
  progress?.({kind:'launched'})
- const messages=[{role:'system',content:'你是工作台的一名协作者。只回答当前分工，不调用工具。若任务指定 JSON，严格按指定格式回复。'},{role:'user',content:prompt}]
+ const systemContent=enforceNoChinese
+  ?'You are a technical collaborator inside AgentHub. Answer only your assigned role without calling tools. If JSON is required, strictly follow the requested JSON format.'
+  :'你是工作台的一名协作者。只回答当前分工，不调用工具。若任务指定 JSON，严格按指定格式回复。'
+ const messages=[{role:'system',content:systemContent},{role:'user',content:prompt}]
  const data=await request(profile,'chat/completions',{model,messages,stream:false},signal)
  const result=data?.choices?.[0]?.message?.content
  if(typeof result!=='string'||!result.trim())throw Error('模型服务没有返回有效文本。')
  const reply=parseAgentReply({result,structured,progress})
- return {...reply,provider:'外接 API · '+new URL(profile.endpoint).host,model:validModel(data.model)?data.model:model,
+ return {...reply,...(enforceNoChinese?{claudeCleanSession:inspectClaudeInput(result).ok,relayVersion:CLAUDE_RELAY_VERSION}:{}),provider:'外接 API · '+new URL(profile.endpoint).host,model:validModel(data.model)?data.model:model,
    modelReported:validModel(data.model),input:data.usage?.prompt_tokens,output:data.usage?.completion_tokens}
 }
